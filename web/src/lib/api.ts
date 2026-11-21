@@ -11,6 +11,8 @@ export interface GroupRef {
   id: number;
   kind: GroupKind;
   size: number;
+  /** 0 = suggested best (burst/similar) or copy to keep (duplicate). */
+  rank: number;
 }
 
 export interface Asset {
@@ -34,6 +36,24 @@ export interface Asset {
   error: string | null;
   files: number;
   groups: GroupRef[];
+  /** Comparable only within a group; higher = sharper. */
+  sharpness: number | null;
+  /** The sharpest photo of a burst/similar group it belongs to. */
+  suggested: boolean;
+}
+
+export interface GroupMember extends Asset {
+  rank: number;
+  /** Perceptual-hash distance (0–64 bits) to the suggested photo. */
+  distance: number | null;
+}
+
+export interface GroupDetail {
+  id: number;
+  kind: GroupKind;
+  suggested: number | null;
+  /** In capture-time order. */
+  members: GroupMember[];
 }
 
 export interface FileInfo {
@@ -144,6 +164,7 @@ export const api = {
     return request<Page>('GET', `/api/assets?${q}`);
   },
   asset: (id: number) => request<AssetDetail>('GET', `/api/assets/${id}`),
+  group: (id: number) => request<GroupDetail>('GET', `/api/groups/${id}`),
   decide: (changes: Change[]) => request<BatchResponse>('POST', '/api/decisions', { changes }),
   pick: (group: number, asset: number) => request<BatchResponse>('POST', `/api/groups/${group}/pick`, { asset }),
   undo: () => request<BatchResponse>('POST', '/api/undo', {}),
@@ -157,3 +178,5 @@ export const api = {
 export const thumbUrl = (a: Asset) => `/api/thumb/${a.hash}`;
 export const previewUrl = (a: Asset) => `/api/preview/${a.hash}`;
 export const originalUrl = (a: Asset) => `/api/assets/${a.id}/original`;
+/** Full resolution for zooming (original, or a cached render for HEIC/RAW). */
+export const fullUrl = (a: Asset) => `/api/assets/${a.id}/full`;

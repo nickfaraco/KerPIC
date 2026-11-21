@@ -29,15 +29,15 @@
 
   // Keep the selection visible while moving with the keyboard (and after the loupe).
   $effect(() => {
-    const i = store.index;
+    const t = store.tileIndex;
     if (store.view !== 'grid' || !grid) return;
-    grid.children[i]?.scrollIntoView({ block: 'nearest' });
+    grid.children[t]?.scrollIntoView({ block: 'nearest' });
   });
 
-  function onClick(i: number) {
-    // Click selects; clicking the selected photo again (or a double click) opens it.
-    if (i === store.index) store.open(i);
-    else store.select(i);
+  function onClick(t: number) {
+    // Click selects; clicking the selected tile again (or a double click) opens it.
+    if (t === store.tileIndex) store.openTile(t);
+    else store.select(store.tiles[t]!.index);
   }
 
   const emptyText = $derived(
@@ -54,30 +54,40 @@
 {/if}
 
 <div class="grid" bind:this={grid}>
-  {#each store.assets as a, i (a.id)}
+  {#each store.tiles as tile, t (tile.kind === 'stack' ? `g${tile.group.id}` : store.assets[tile.index]!.id)}
+    {@const a = store.assets[tile.index]!}
+    {@const stack = tile.kind === 'stack' ? tile : null}
     <button
       class="cell"
-      class:selected={i === store.index}
-      class:keep={a.state === 'keep'}
-      class:reject={a.state === 'reject'}
-      onclick={() => onClick(i)}
-      ondblclick={() => store.open(i)}
-      title="{a.path} · {takenAt(a)}"
-      aria-label="{a.path}, {a.state}"
+      class:stack={stack !== null}
+      class:selected={t === store.tileIndex}
+      class:keep={!stack && a.state === 'keep'}
+      class:reject={!stack && a.state === 'reject'}
+      onclick={() => onClick(t)}
+      ondblclick={() => store.openTile(t)}
+      title={stack ? `${stack.group.kind} group of ${stack.group.size}: open to compare` : `${a.path} · ${takenAt(a)}`}
+      aria-label={stack ? `${stack.group.kind} group of ${stack.group.size}` : `${a.path}, ${a.state}`}
     >
       <img src={thumbUrl(a)} alt="" loading="lazy" decoding="async" />
-      {#if a.state !== 'undecided'}
-        <span class="badge state">{a.state === 'keep' ? '✓' : '✕'}</span>
+      {#if stack}
+        {@const decided = stack.members.filter((i) => store.assets[i]!.state !== 'undecided').length}
+        <span class="badge count">❏ {stack.group.size}</span>
+        {#if decided > 0}<span class="badge state progress">{decided}/{stack.members.length}</span>{/if}
+      {:else}
+        {#if a.state !== 'undecided'}
+          <span class="badge state">{a.state === 'keep' ? '✓' : '✕'}</span>
+        {/if}
+        <span class="badges">
+          {#if a.picked}<span class="badge" title="Picked">★</span>{/if}
+          {#if a.suggested && !a.picked}<span class="badge" title="Suggested: sharpest of its group">✦</span>{/if}
+          {#if a.rating}<span class="badge">{a.rating}★</span>{/if}
+          {#if isVideo(a)}<span class="badge">▶</span>{/if}
+          {#if a.files > 1}<span class="badge" title="{a.files} files (RAW, sidecar…)">+{a.files - 1}</span>{/if}
+          {#each a.groups as g (g.id)}
+            <span class="badge" title="{g.kind} group of {g.size}">{g.kind === 'duplicate' ? '⧉' : '❏'}{g.size}</span>
+          {/each}
+        </span>
       {/if}
-      <span class="badges">
-        {#if a.picked}<span class="badge">★</span>{/if}
-        {#if a.rating}<span class="badge">{a.rating}★</span>{/if}
-        {#if isVideo(a)}<span class="badge">▶</span>{/if}
-        {#if a.files > 1}<span class="badge" title="{a.files} files (RAW, sidecar…)">+{a.files - 1}</span>{/if}
-        {#each a.groups as g (g.id)}
-          <span class="badge" title="{g.kind} group of {g.size}">{g.kind === 'duplicate' ? '⧉' : '❏'}{g.size}</span>
-        {/each}
-      </span>
     </button>
   {/each}
 </div>
@@ -119,6 +129,29 @@
   }
   .cell.selected {
     outline: 3px solid var(--focus);
+  }
+  /* A stack looks like a pile of photos. */
+  .cell.stack {
+    overflow: visible;
+    box-shadow:
+      4px -4px 0 -1px var(--surface-2),
+      4px -4px 0 0 var(--border),
+      8px -8px 0 -2px var(--surface-2),
+      8px -8px 0 -1px var(--border);
+    margin: 8px 8px 0 0;
+  }
+  .cell.stack img {
+    border-radius: 6px;
+  }
+  .badge.count {
+    position: absolute;
+    left: 5px;
+    bottom: 5px;
+    font-weight: 600;
+  }
+  .badge.progress {
+    background: rgb(0 0 0 / 0.6);
+    font-weight: 500;
   }
   .cell.keep {
     box-shadow: inset 0 0 0 3px var(--keep);

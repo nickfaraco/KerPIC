@@ -12,22 +12,50 @@ export interface Binding {
 }
 
 const browse: View[] = ['grid', 'loupe'];
+const deciding: View[] = ['grid', 'loupe', 'compare'];
 
 export const bindings: Binding[] = [
-  { keys: ['arrowright', 'l'], label: 'Next photo', views: browse, run: () => store.move(1) },
-  { keys: ['arrowleft', 'h'], label: 'Previous photo', views: browse, run: () => store.move(-1) },
-  { keys: ['arrowdown'], label: 'Row below', views: ['grid'], run: () => store.move(gridColumns()) },
-  { keys: ['arrowup'], label: 'Row above', views: ['grid'], run: () => store.move(-gridColumns()) },
-  { keys: ['enter'], label: 'Open photo', views: ['grid'], run: () => store.open() },
-  { keys: ['escape'], label: 'Back to the grid', views: ['loupe', 'apply'], run: () => (store.view = 'grid') },
-  { keys: ['k'], label: 'Keep', views: browse, run: () => store.setState('keep') },
-  { keys: ['x'], label: 'Reject', views: browse, run: () => store.setState('reject') },
-  { keys: ['u'], label: 'Back to undecided', views: browse, run: () => store.setState('undecided') },
-  { keys: ['p'], label: 'Pick: keep this one, reject the rest of its group', views: browse, run: () => void store.pick() },
-  { keys: ['1', '2', '3', '4', '5'], label: 'Rating (same key again clears it)', views: browse, run: (k) => store.rate(Number(k)) },
-  { keys: ['mod+z'], label: 'Undo', views: browse, run: () => void store.undo() },
-  { keys: ['mod+shift+z', 'mod+y'], label: 'Redo', views: browse, run: () => void store.redo() },
-  { keys: ['?'], label: 'Show / hide this help', views: ['grid', 'loupe', 'apply'], run: () => (store.helpOpen = !store.helpOpen) },
+  // Grid
+  { keys: ['arrowright', 'l'], label: 'Next photo / stack', views: ['grid'], run: () => store.moveTile(1) },
+  { keys: ['arrowleft', 'h'], label: 'Previous photo / stack', views: ['grid'], run: () => store.moveTile(-1) },
+  { keys: ['arrowdown'], label: 'Row below', views: ['grid'], run: () => store.moveTile(gridColumns()) },
+  { keys: ['arrowup'], label: 'Row above', views: ['grid'], run: () => store.moveTile(-gridColumns()) },
+  { keys: ['enter'], label: 'Open photo (loupe) or stack (compare)', views: ['grid'], run: () => store.openTile() },
+  { keys: ['s'], label: 'Stack groups on / off', views: ['grid'], run: () => store.toggleStacks() },
+  // Loupe
+  { keys: ['arrowright', 'l'], label: 'Next photo', views: ['loupe'], run: () => store.move(1) },
+  { keys: ['arrowleft', 'h'], label: 'Previous photo', views: ['loupe'], run: () => store.move(-1) },
+  { keys: ['c'], label: 'Compare this photo\'s group', views: ['loupe'], run: () => store.compareCurrentGroup() },
+  { keys: ['escape'], label: 'Back', views: ['loupe', 'apply'], run: () => (store.view = 'grid') },
+  // Compare
+  { keys: ['arrowright', 'l'], label: 'Next in the group', views: ['compare'], run: () => store.compareMove(1) },
+  { keys: ['arrowleft', 'h'], label: 'Previous in the group', views: ['compare'], run: () => store.compareMove(-1) },
+  { keys: ['z', ' '], label: 'Zoom: fit ↔ 100 %', views: ['compare'], run: () => store.compareZoom('toggle') },
+  { keys: ['+', '='], label: 'Zoom in', views: ['compare'], run: () => store.compareZoom('in') },
+  { keys: ['-'], label: 'Zoom out', views: ['compare'], run: () => store.compareZoom('out') },
+  {
+    keys: ['c'],
+    label: '2 or 4 side by side',
+    views: ['compare'],
+    run: () => store.compare && (store.compare.panes = store.compare.panes === 2 ? 4 : 2),
+  },
+  {
+    keys: ['e'],
+    label: 'Eliminate mode: reject until one is left',
+    views: ['compare'],
+    run: () => store.compare && (store.compare.eliminate = !store.compare.eliminate),
+  },
+  { keys: ['enter'], label: 'Keep the last one (eliminate mode)', views: ['compare'], run: () => store.compareConfirmLast() },
+  { keys: ['escape'], label: 'Back', views: ['compare'], run: () => store.closeCompare() },
+  // Deciding (grid, loupe, compare)
+  { keys: ['k'], label: 'Keep', views: deciding, run: () => store.setState('keep') },
+  { keys: ['x'], label: 'Reject', views: deciding, run: () => store.setState('reject') },
+  { keys: ['u'], label: 'Back to undecided', views: deciding, run: () => store.setState('undecided') },
+  { keys: ['p'], label: 'Pick: keep this one, reject the rest of its group', views: deciding, run: () => void store.pick() },
+  { keys: ['1', '2', '3', '4', '5'], label: 'Rating (same key again clears it)', views: deciding, run: (k) => store.rate(Number(k)) },
+  { keys: ['mod+z'], label: 'Undo', views: deciding, run: () => void store.undo() },
+  { keys: ['mod+shift+z', 'mod+y'], label: 'Redo', views: deciding, run: () => void store.redo() },
+  { keys: ['?'], label: 'Show / hide this help', views: ['grid', 'loupe', 'apply', 'compare'], run: () => (store.helpOpen = !store.helpOpen) },
 ];
 
 /** How many thumbnails fit in a grid row (set by the grid). */
@@ -82,6 +110,7 @@ export function keyLabel(key: string): string {
         arrowdown: '↓',
         enter: 'Enter',
         escape: 'Esc',
+        ' ': 'Space',
       })[k] ?? k.toUpperCase(),
     )
     .join(mac ? '' : '+');

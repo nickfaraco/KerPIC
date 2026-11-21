@@ -49,6 +49,14 @@
     <option value="trash">Trash</option>
   </select>
 
+  <button
+    class="btn stacks"
+    class:on={store.stacked}
+    aria-pressed={store.stacked}
+    onclick={() => store.toggleStacks()}
+    title="Collapse bursts and similar photos into stacks (S)"
+  >❏ Stacks</button>
+
   <div class="actions">
     <button class="btn icon" onclick={() => store.undo()} title="Undo (Ctrl/⌘+Z)" aria-label="Undo">↶</button>
     <button class="btn icon" onclick={() => store.redo()} title="Redo (Ctrl/⌘+Shift+Z)" aria-label="Redo">↷</button>
@@ -129,6 +137,11 @@
     background: var(--surface);
     color: var(--text);
     font: inherit;
+  }
+  .stacks.on {
+    background: var(--surface-2);
+    border-color: var(--accent);
+    color: var(--accent);
   }
   .actions {
     display: flex;

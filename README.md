@@ -53,7 +53,11 @@ Press `?` in the UI for the keyboard shortcuts. Without a UI build, `serve` show
 explaining how to build it, and the API still works.
 
 UI development with hot reload: run `kerpic serve` and, in `web/`, `npm run dev`. Vite
-forwards `/api` to port 7777. Type-check with `npm run check`.
+forwards `/api` to port 7777. Type-check with `npm run check`, unit-test with `npm test`.
+
+Bursts and similar photos appear as stacks in the grid. Open one (Enter, or tap it twice)
+to compare its photos side by side with synchronized zoom, or press `E` to eliminate
+until one is left.
 
 ### Serving the API
 

@@ -1,6 +1,16 @@
 <script lang="ts">
   import { store } from '../lib/state.svelte';
   import { bindings, keyLabel } from '../lib/keys';
+  import type { View } from '../lib/state.svelte';
+
+  // Group the keymap by where it applies; bindings shared by several views go under "Everywhere".
+  const titles: [string, (views: View[]) => boolean][] = [
+    ['Grid', (v) => v.length === 1 && v[0] === 'grid'],
+    ['Photo (loupe)', (v) => v.includes('loupe') && !v.includes('grid')],
+    ['Compare', (v) => v.length === 1 && v[0] === 'compare'],
+    ['Everywhere', (v) => v.includes('grid') && v.length > 1],
+  ];
+  const sections = titles.map(([title, match]) => ({ title, bindings: bindings.filter((b) => match(b.views)) }));
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
@@ -8,9 +18,11 @@
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
   <div class="panel" role="dialog" aria-label="Keyboard shortcuts" tabindex="-1" onclick={(e) => e.stopPropagation()}>
     <h2>Keyboard shortcuts</h2>
+    {#each sections as section (section.title)}
+    <h3>{section.title}</h3>
     <table>
       <tbody>
-        {#each bindings as b (b.label)}
+        {#each section.bindings as b (b.label + b.keys.join())}
           <tr>
             <td class="keys">
               {#each b.keys as k, i (k)}{#if i > 0}<span class="muted"> / </span>{/if}<kbd>{keyLabel(k)}</kbd>{/each}
@@ -20,6 +32,7 @@
         {/each}
       </tbody>
     </table>
+    {/each}
     <p class="muted">Touch: tap a photo to select it, tap it again to open it.</p>
     <button class="btn" onclick={() => (store.helpOpen = false)}>Close</button>
   </div>
@@ -48,6 +61,13 @@
   h2 {
     margin: 0 0 10px;
     font-size: 1.15rem;
+  }
+  h3 {
+    margin: 14px 0 4px;
+    font-size: 0.8rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
   }
   table {
     border-collapse: collapse;

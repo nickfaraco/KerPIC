@@ -5,6 +5,7 @@
   import Header from './components/Header.svelte';
   import Grid from './components/Grid.svelte';
   import Loupe from './components/Loupe.svelte';
+  import Compare from './components/Compare.svelte';
   import ApplyView from './components/ApplyView.svelte';
   import Help from './components/Help.svelte';
 
@@ -24,6 +25,8 @@
     <Grid />
     {#if store.view === 'loupe' && store.current}
       <Loupe />
+    {:else if store.view === 'compare' && store.compare}
+      <Compare />
     {/if}
   {/if}
 </main>

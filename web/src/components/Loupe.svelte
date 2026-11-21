@@ -71,10 +71,16 @@
         <h3>Groups</h3>
         <ul class="groups">
           {#each a.groups as g (g.id)}
-            <li>{g.kind === 'duplicate' ? 'Identical copies' : 'Burst'} · {plural(g.size, 'photo')}</li>
+            <li>
+              {g.kind === 'duplicate' ? 'Identical copies' : g.kind === 'burst' ? 'Burst' : 'Similar'} · {plural(g.size, 'photo')}
+              {#if g.rank === 0 && g.kind !== 'duplicate'}<span class="best">✦ sharpest</span>{/if}
+            </li>
           {/each}
         </ul>
-        <button class="btn" onclick={() => store.pick()}>Pick this one <kbd>P</kbd></button>
+        <div class="group-actions">
+          <button class="btn" onclick={() => store.compareCurrentGroup()}>Compare <kbd>C</kbd></button>
+          <button class="btn" onclick={() => store.pick()}>Pick this one <kbd>P</kbd></button>
+        </div>
       {/if}
 
       {#if detail && detail.file_list.length > 1}
@@ -212,6 +218,15 @@
   ul {
     margin: 0 0 10px;
     padding-left: 1.1em;
+  }
+  .group-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .best {
+    color: #f0b93b;
+    font-size: 0.85em;
   }
   .error {
     margin-top: 16px;

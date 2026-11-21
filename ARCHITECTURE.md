@@ -249,6 +249,22 @@ One keymap table (`src/lib/keys.ts`) drives both the key handler and the `?` ove
   prefetched. It is always dark. On narrow screens the details become a sheet above the toolbar.
 - **Apply**: totals, moves grouped by destination folder, a confirm dialog, the result,
   and Undo last apply.
+- **Stacks** (Phase 3): the grid collapses each similar group (or else burst group) into
+  one tile, using the suggested best as cover. A "❏ 6" badge shows the size and a
+  "decided/loaded" counter shows progress. `S` or the header button toggles stacks.
+  Opening a stack opens Compare. Stacking happens on the client over the loaded pages
+  (`src/lib/stacks.ts`).
+- **Compare** (Phase 3): a group in 2 or 4 panes (one column on phones), plus a filmstrip
+  of all members. Each pane shows its decision, the "✦ suggested" (sharpest) marker,
+  sharpness relative to the group's best, the time offset from the first shot, and Δ, the
+  hash distance to the suggested photo.
+  - Zoom and pan are **synchronized**: one view (scale + center in normalized image
+    coordinates, `src/lib/zoom.ts`) is laid out per pane. Wheel zooms at the cursor,
+    dragging pans, double-click toggles fit ↔ 100 %. Panes switch from the preview to
+    `/full` once the preview's pixels run out.
+  - Decisions apply to the focused pane.
+- **Eliminate** (Phase 3, `E` in Compare): rejected photos drop out and the next one moves
+  in. When one is left, Enter keeps it (pick). Every step is undoable.
 
 Keep/reject/undecided advance to the next photo. Changes show immediately and roll back
 if the server refuses. A photo that no longer matches the filter stays in place until the
@@ -258,9 +274,13 @@ list is reloaded, so nothing jumps under the cursor.
 
 | Key | Action |
 |---|---|
-| `←` `→` / `h` `l` | previous / next photo |
+| `←` `→` / `h` `l` | previous / next photo (grid: tile; compare: group member) |
 | `↑` `↓` | row above / below (grid) |
-| `Enter` / `Esc` | open the loupe / back to the grid |
+| `Enter` / `Esc` | open (photo → loupe, stack → compare) / back |
+| `S` | stacks on / off (grid) |
+| `C` | compare this photo's group (loupe); 2 ↔ 4 panes (compare) |
+| `Z` / `Space`, `+` `-` | zoom fit ↔ 100 %, zoom in / out (compare) |
+| `E` | eliminate mode (compare); `Enter` keeps the last one |
 | `K` / `X` / `U` | keep / reject / undecided |
 | `P` | pick this one, reject the rest of its group |
 | `1`–`5` | rating (same key again clears it) |
@@ -270,9 +290,10 @@ list is reloaded, so nothing jumps under the cursor.
 **Touch (Phase 2)**: tap selects, tapping the selected photo opens it. All actions have
 buttons of at least 44 px, and hover styles apply only to devices that can hover.
 
-**Planned (Phase 3)**: compare 2-up/4-up with synchronized zoom (`C`, `Z`/`Space`),
-stacks and eliminate mode, swipe gestures (up = reject, down = keep, sideways = navigate,
+**Planned (Phase 3, M3)**: swipe gestures (up = reject, down = keep, sideways = navigate,
 pinch = zoom), a virtualized grid, PWA install.
+
+Pure TypeScript helpers (stacks, zoom math) have vitest tests (`npm test` in `web/`).
 
 ## 11. HTTP API
 
@@ -347,7 +368,7 @@ Planned crates: `axum`, `tokio`, `tower-http`, `rusqlite` (bundled), `rusqlite_m
 - [x] Apply with journal, recovery, `--dry-run` and `--undo-last`; `proptest` crash tests.
 
 ### Phase 3 — comparison
-- [ ] Stacks, pick-best, 2-up/4-up synchronized zoom, eliminate mode.
+- [x] Stacks, pick-best, 2-up/4-up synchronized zoom (full resolution when zoomed), eliminate mode.
 - [x] Perceptual hash + sharpness at scan time (with backfill), "similar" groups, sharpest-first
       ranking, full-resolution zoom renders for HEIC/RAW.
 - [ ] Touch gestures, PWA manifest + service worker, preview prefetching.

@@ -7,12 +7,30 @@ import {
   type BatchResponse,
   type Change,
   type DecisionState,
+  type GroupDetail,
   type LocationFilter,
   type StateFilter,
   type Summary,
 } from './api';
+import { buildTiles, tileOf } from './stacks';
+import { FIT, toggleActualSize, zoomAt, type Size, type ZoomView } from './zoom';
+import { stackGroup } from './stacks';
 
-export type View = 'grid' | 'loupe' | 'apply';
+export type View = 'grid' | 'loupe' | 'apply' | 'compare';
+
+export interface CompareState {
+  group: GroupDetail;
+  /** Index into `group.members` of the focused photo. */
+  focus: number;
+  panes: 2 | 4;
+  /** Eliminate mode: rejected members drop out of the panes. */
+  eliminate: boolean;
+  zoom: ZoomView;
+  /** Size of one pane (all panes are equal), measured by the view. */
+  pane: Size;
+  /** Where to go back to. */
+  from: View;
+}
 
 const PAGE_SIZE = 200;
 
@@ -26,6 +44,9 @@ class Store {
   loading = $state(false);
   /** Index of the selected asset in `assets`. */
   index = $state(0);
+  /** Collapse burst/similar groups into one grid tile. */
+  stacked = $state(true);
+  compare = $state<CompareState | null>(null);
 
   summary = $state<Summary | null>(null);
   helpOpen = $state(false);
@@ -34,6 +55,9 @@ class Store {
   message = $state<{ text: string; error: boolean } | null>(null);
 
   current = $derived(this.assets[this.index] ?? null);
+  tiles = $derived(buildTiles(this.assets, this.stacked));
+  /** Position of the selected asset's tile in the grid. */
+  tileIndex = $derived(tileOf(this.tiles, this.index));
 
   #loadToken = 0;
   #messageTimer: ReturnType<typeof setTimeout> | undefined;
@@ -103,47 +127,183 @@ class Store {
     if (this.current) this.view = 'loupe';
   }
 
+  /** Move through grid tiles (a stack counts as one). */
+  moveTile(delta: number) {
+    const tiles = this.tiles;
+    if (tiles.length === 0) return;
+    const t = Math.max(0, Math.min(tiles.length - 1, this.tileIndex + delta));
+    this.select(tiles[t]!.index);
+  }
+
+  /** Open the selected tile: a stack opens Compare, a photo the loupe. */
+  openTile(t = this.tileIndex) {
+    const tile = this.tiles[t];
+    if (!tile) return;
+    if (tile.kind === 'stack') void this.openCompare(tile.group.id, this.assets[tile.index]?.id);
+    else this.open(tile.index);
+  }
+
+  toggleStacks() {
+    this.stacked = !this.stacked;
+  }
+
+  async openCompare(groupId: number, focusAsset?: number) {
+    try {
+      const group = await api.group(groupId);
+      const focus = Math.max(0, group.members.findIndex((m) => m.id === (focusAsset ?? group.suggested)));
+      this.compare = {
+        group,
+        focus,
+        panes: group.members.length > 2 ? 4 : 2,
+        eliminate: false,
+        zoom: FIT,
+        pane: { width: 1, height: 1 },
+        from: this.view === 'compare' ? 'grid' : this.view,
+      };
+      this.view = 'compare';
+    } catch (e) {
+      this.notify(e, true);
+    }
+  }
+
+  /** Compare the group of the photo in the loupe (similar, burst or duplicate). */
+  compareCurrentGroup() {
+    const a = this.current;
+    const group = a && (stackGroup(a) ?? a.groups.find((g) => g.size > 1));
+    if (a && group) void this.openCompare(group.id, a.id);
+    else this.notify('This photo is not in a group');
+  }
+
+  /** Keyboard zoom in compare, around the pane center, sized by the focused photo. */
+  compareZoom(kind: 'toggle' | 'in' | 'out') {
+    const c = this.compare;
+    const m = this.compareCurrent;
+    if (!c || !m) return;
+    const image = { width: m.width ?? 2048, height: m.height ?? 2048 };
+    const center = { x: c.pane.width / 2, y: c.pane.height / 2 };
+    c.zoom =
+      kind === 'toggle'
+        ? toggleActualSize(c.zoom, c.pane, image)
+        : zoomAt(c.zoom, kind === 'in' ? 1.5 : 1 / 1.5, center, c.pane, image);
+  }
+
+  /** In eliminate mode with one photo left: keep it (and reject the rest). */
+  compareConfirmLast() {
+    const c = this.compare;
+    if (c?.eliminate && this.compareCandidates.length === 1) void this.comparePick();
+  }
+
+  closeCompare() {
+    const back = this.compare?.from ?? 'grid';
+    // Show where we were in the grid/loupe: select the focused photo if it is loaded.
+    const focused = this.compareCurrent;
+    const i = focused ? this.assets.findIndex((a) => a.id === focused.id) : -1;
+    if (i >= 0) this.index = i;
+    this.compare = null;
+    this.view = back === 'compare' ? 'grid' : back;
+  }
+
+  /** Members shown in compare: all, or in eliminate mode the ones not rejected. */
+  get compareCandidates(): number[] {
+    const c = this.compare;
+    if (!c) return [];
+    const all = c.group.members.map((_, i) => i);
+    return c.eliminate ? all.filter((i) => c.group.members[i]!.state !== 'reject') : all;
+  }
+
+  get compareCurrent() {
+    const c = this.compare;
+    return c ? (c.group.members[c.focus] ?? null) : null;
+  }
+
+  /** Move the compare focus through the shown members. */
+  compareMove(delta: number) {
+    const c = this.compare;
+    if (!c) return;
+    const shown = this.compareCandidates;
+    if (shown.length === 0) return;
+    const at = Math.max(0, shown.indexOf(c.focus));
+    c.focus = shown[Math.max(0, Math.min(shown.length - 1, at + delta))]!;
+  }
+
+  /** Decide the focused compare photo. In eliminate mode a rejection lets the next one move in. */
+  compareSet(state: DecisionState) {
+    const c = this.compare;
+    const m = this.compareCurrent;
+    if (!c || !m) return;
+    const shown = this.compareCandidates;
+    const at = shown.indexOf(c.focus);
+    void this.decide([{ asset: m.id, state }]);
+    if (c.eliminate && state === 'reject') {
+      const remaining = shown.filter((i) => i !== c.focus);
+      c.focus = remaining[Math.min(at, remaining.length - 1)] ?? c.focus;
+    } else if (!c.eliminate) {
+      this.compareMove(1);
+    }
+  }
+
+  async comparePick() {
+    const c = this.compare;
+    const m = this.compareCurrent;
+    if (!c || !m) return;
+    try {
+      const batch = await api.pick(c.group.id, m.id);
+      this.applyBatch(batch);
+      const others = c.group.members.length - 1;
+      this.notify(`Kept this one; the other ${others === 1 ? 'photo is' : `${others} are`} rejected`);
+    } catch (e) {
+      this.notify(e, true);
+    }
+    void this.refreshSummary();
+  }
+
+  /** Every loaded copy of an asset: the grid list and the compare group. */
+  private eachCopy(id: number, f: (a: Asset) => void) {
+    for (const a of this.assets) if (a.id === id) f(a);
+    for (const m of this.compare?.group.members ?? []) if (m.id === id) f(m);
+  }
+
   /**
    * Change decisions, updating the list immediately and rolling back if the server
    * refuses. Photos stay in the list even if they no longer match the filter, so
    * nothing jumps under the cursor.
    */
   async decide(changes: Change[], advance = false) {
-    const before = new Map(this.assets.filter((a) => changes.some((c) => c.asset === a.id)).map((a) => [a.id, { ...a }]));
+    const before = new Map<number, Pick<Asset, 'state' | 'picked' | 'rating'>>();
     for (const c of changes) {
-      const a = this.assets.find((x) => x.id === c.asset);
-      if (!a) continue;
-      if (c.state) a.state = c.state;
-      if (c.picked !== undefined) a.picked = c.picked;
-      if (c.rating !== undefined) a.rating = c.rating === 0 ? null : c.rating;
+      this.eachCopy(c.asset, (a) => {
+        before.set(a.id, { state: a.state, picked: a.picked, rating: a.rating });
+        if (c.state) a.state = c.state;
+        if (c.picked !== undefined) a.picked = c.picked;
+        if (c.rating !== undefined) a.rating = c.rating === 0 ? null : c.rating;
+      });
     }
     if (advance) this.move(1);
     try {
       this.applyBatch(await api.decide(changes));
     } catch (e) {
-      for (const a of this.assets) {
-        const old = before.get(a.id);
-        if (old) Object.assign(a, old);
-      }
+      for (const [id, old] of before) this.eachCopy(id, (a) => Object.assign(a, old));
       this.notify(e, true);
     }
     void this.refreshSummary();
   }
 
   setState(state: DecisionState, advance = true) {
+    if (this.view === 'compare') return this.compareSet(state);
     const a = this.current;
     if (!a) return;
     void this.decide([{ asset: a.id, state }], advance);
   }
 
   rate(rating: number) {
-    const a = this.current;
+    const a = this.view === 'compare' ? this.compareCurrent : this.current;
     if (!a) return;
     void this.decide([{ asset: a.id, rating: a.rating === rating ? 0 : rating }]);
   }
 
   /** Keep the current photo and reject the rest of its group. */
   async pick() {
+    if (this.view === 'compare') return this.comparePick();
     const a = this.current;
     const group = a?.groups.find((g) => g.kind === 'burst') ?? a?.groups[0];
     if (!a || !group) {
@@ -176,8 +336,12 @@ class Store {
         return;
       }
       this.applyBatch(batch);
-      // Jump to the first photo the undo/redo touched, if it is in the list.
+      // Jump to the first photo the undo/redo touched, if it is shown.
       const first = batch.decisions[0];
+      if (first && this.compare) {
+        const m = this.compare.group.members.findIndex((a) => a.id === first.asset);
+        if (m >= 0) this.compare.focus = m;
+      }
       const i = first ? this.assets.findIndex((a) => a.id === first.asset) : -1;
       if (i >= 0) this.index = i;
       this.notify(`${done} (${batch.decisions.length} ${batch.decisions.length === 1 ? 'photo' : 'photos'})`);
@@ -189,12 +353,11 @@ class Store {
 
   private applyBatch(batch: BatchResponse) {
     for (const d of batch.decisions) {
-      const a = this.assets.find((x) => x.id === d.asset);
-      if (a) {
+      this.eachCopy(d.asset, (a) => {
         a.state = d.state;
         a.picked = d.picked;
         a.rating = d.rating;
-      }
+      });
     }
   }
 
