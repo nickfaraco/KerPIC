@@ -1,0 +1,249 @@
+# kerpic — Architecture
+
+kerpic is a lightweight, self-hosted photo **culling and organizing** tool.
+Its main job: take everything that comes off a phone (or camera), let you decide
+quickly — keyboard or touch — what to keep, and turn the keepers into a clean,
+date-organized library folder that is then backed up.
+
+## 1. Goals and non-goals
+
+**Goals**
+
+- Very fast triage: instant navigation, grouping of bursts/duplicates, side-by-side
+  compare with synchronized zoom, "pick best, reject the rest" in one action.
+- Fully keyboard-driven on a PC, fully usable by touch on phone/tablet.
+- Light on resources: a single binary, SQLite, runs on a laptop or a small NAS / Raspberry Pi.
+- **Never lose a photo by accident.** Nothing on disk changes until an explicit
+  *Apply*; Apply is journaled and crash-safe; rejects go to a trash folder first.
+- Phone formats today (JPEG, Motion Photos, Ultra HDR, HEIC, MP4), camera RAW tomorrow.
+
+**Non-goals (for now)**
+
+- Not a cloud/backup service — the `library/` folder is handed to an existing backup tool.
+- Not a photo editor. Originals are never re-encoded or modified.
+- No multi-user support. Single user, trusted network (localhost or Tailscale).
+
+## 2. Workflow
+
+```
+Phone (DCIM, Pictures/Screenshots, …)
+   │  import: copy + verify hash (never move/delete on the phone)
+   ▼
+inbox/                     ← everything, unsorted
+   │  triage in kerpic      (decisions live only in SQLite)
+   │  Apply:
+   ├─► library/YYYY/YYYY-MM-DD/…   ← keepers, filed by capture date
+   └─► trash/<apply-date>/…        ← rejects, emptied manually / after N days
+                │
+library/ ──► versioned backup (restic, rclone copy, NAS …)
+```
+
+- `library/` contains **exactly** the backup set, so any backup tool just points at a folder.
+- Use a **versioned** backup, not a mirror: a mirror propagates accidental deletions.
+- Clearing the phone is a manual step done after an import has been verified.
+
+## 3. Deployment
+
+One Rust binary, `kerpic`, contains the indexer, the thumbnailer, the HTTP API and the
+web UI (embedded with `rust-embed`).
+
+- **Local:** `kerpic serve` on any laptop → open `http://localhost:7777`.
+- **Server/NAS:** run as a service; reach it from phone/iPad/PC over LAN or Tailscale.
+- **Client:** a Svelte PWA, installable on any device. All state is server-side, so a
+  session started on the PC can be continued on the tablet.
+- **Auth:** none on `localhost`; for remote access rely on Tailscale first, add a
+  token/passkey later if needed.
+
+A pure in-browser mode (File System Access API) is deliberately **not** pursued: it only
+works in desktop Chromium and cannot generate thumbnails fast enough. A future
+**Tauri 2** wrapper (desktop + Android) can reuse the same Svelte UI and Rust core for
+on-device triage.
+
+## 4. kerpic home layout
+
+Everything lives under one *home* directory (`--home` / `KERPIC_HOME`):
+
+```
+<home>/
+  kerpic.db              SQLite: index, decisions, groups, journal
+  cache/
+    thumbs/ab/abcdef….jpg     ~320 px, keyed by content hash
+    previews/ab/abcdef….jpg   ~2048 px long edge
+  inbox/                 drop zone for imports
+  library/               keepers, YYYY/YYYY-MM-DD/<original file name>
+  trash/                 rejects, <apply-date>/<original relative path>
+```
+
+Keeping inbox, library and trash on **one filesystem** makes every Apply move an atomic
+`rename`. Roots on other filesystems are supported later via copy → verify → delete.
+
+## 5. Data model
+
+Schema: [`crates/core/migrations/0001_init.sql`](crates/core/migrations/0001_init.sql).
+
+| Table | Purpose |
+|---|---|
+| `roots` | Indexed folders and their role (`inbox`, `library`, `trash`). |
+| `assets` | A *logical photo*: capture time, dimensions, camera, GPS, perceptual hash, blur score. |
+| `files` | Physical files of an asset: path, size, mtime, BLAKE3 hash, role (`primary`, `raw`, `video`, `sidecar`). |
+| `decisions` | One row per asset: `undecided / keep / reject`, `picked`, `rating`. |
+| `decision_log` | Every decision change, grouped in batches → undo/redo. |
+| `groups`, `group_members` | `duplicate`, `burst`, `similar` groups with a rank (suggested best first). |
+| `ops` | Apply journal: every planned file move and its status. |
+
+**Identity rules**
+
+- An asset groups files that must be kept or deleted **together**: RAW+JPEG pairs, a photo
+  plus its XMP sidecar. (Android Motion Photos embed the video in the JPEG → a single file.)
+- Byte-identical copies in different places are **separate assets** placed in a
+  `duplicate` group, so you choose which copy survives.
+- Decisions are attached to the asset, not to a path. When a rescan finds a path gone and a
+  new path with the same content hash, the file row is moved, and the decision stays.
+- Change detection uses `(size, mtime)`; the hash is only recomputed when they change.
+
+## 6. Decisions and undo
+
+- Every UI action produces a **batch** (e.g. "pick #3" = picked #3 + reject 5 siblings).
+- Each batch writes its old and new values to `decision_log`; undo replays a batch backwards.
+- Decisions are cheap and reversible because they touch only the database.
+
+## 7. Apply (crash-safe file operations)
+
+Apply turns decisions into file moves:
+
+- `keep` assets in `inbox/` → `library/YYYY/YYYY-MM-DD/<name>` (name clashes get a suffix)
+- `reject` assets anywhere → `trash/<apply-date>/<root>/<relative path>`
+- `undecided` assets are left alone.
+
+Protocol (write-ahead journal in `ops`):
+
+1. **Plan:** compute every move and insert it as `planned`, in one transaction (an `apply_id`).
+   `kerpic apply --dry-run` stops here and prints the plan.
+2. **Execute** each op: same filesystem → `rename`; otherwise copy → fsync → re-hash →
+   delete source. Mark `done` (updating `files.root_id/rel_path`) in the same transaction.
+3. **Recovery on startup:** for each `planned` op, check the disk:
+   source present → retry or roll back; destination present with matching hash → mark `done`.
+4. **Undo of an apply** = run the journal backwards for that `apply_id`.
+
+Ops must be idempotent; this layer gets property-based tests (`proptest`) that kill
+the process at random points and check that no file is lost or duplicated.
+
+## 8. Media pipeline
+
+| Format | Metadata | Preview strategy |
+|---|---|---|
+| JPEG (incl. Motion Photo, Ultra HDR) | EXIF | decode + resize (originals untouched, so the gain map / video are preserved) |
+| HEIC/HEIF, AVIF | EXIF | `libheif-rs` (Cargo feature `heic`) |
+| PNG, WebP | — / EXIF | `image` crate |
+| DNG, CR3, NEF, ARW, RAF, ORF, RW2 | EXIF | extract the **embedded JPEG preview** (`rawler`), decode RAW only if missing (feature `raw`) |
+| MP4, MOV | container metadata | `ffmpeg` frame grab if installed (optional) |
+
+- Thumbnails (~320 px) and previews (~2048 px) are generated once, in parallel (`rayon`),
+  stored as JPEG in `cache/`, and keyed by content hash (a moved file keeps its cache).
+- The original file is served only for 1:1 zoom.
+- Also computed per asset at index time: 64-bit perceptual hash (`image_hasher`) and a
+  blur score (variance of the Laplacian on the preview).
+
+## 9. Grouping
+
+From cheapest to most expensive:
+
+1. **Duplicates** — identical BLAKE3 hash.
+2. **Bursts** — consecutive shots with a gap ≤ N seconds (default 2 s), by EXIF capture time.
+3. **Similar** — perceptual-hash Hamming distance ≤ threshold, only compared within a time
+   window (e.g. ±10 min), which avoids comparing every pair of photos in the library.
+4. *(later)* CLIP embeddings for semantic similarity, as an optional background job.
+
+Within a group, members are ranked by a suggested-best score (sharpness first).
+
+## 10. UI (Svelte PWA)
+
+**Views**
+
+- **Grid** — virtualized, filter by `undecided / keep / reject / group kind / source folder`.
+- **Loupe** — one photo full screen, filmstrip, groups shown as stacks.
+- **Compare** — 2-up / 4-up with synchronized zoom and pan.
+- **Eliminate** — a group in a grid; tap/press to remove photos until one is left.
+- **Apply** — review the plan (counts, sizes, destination tree) and confirm.
+
+**Keyboard (draft)**
+
+| Key | Action |
+|---|---|
+| `←` `→` / `h` `l` | previous / next |
+| `↑` `↓` / `k` `j` | previous / next group |
+| `K` / `X` | keep / reject |
+| `U` | reset to undecided |
+| `P` | pick this one, reject the rest of the group |
+| `C` | compare mode (2-up / 4-up toggle) |
+| `Z` / `Space` | zoom to 100 % at the cursor / toggle fit |
+| `1`–`5` | rating |
+| `Ctrl+Z` / `Ctrl+Shift+Z` | undo / redo |
+| `?` | shortcut help |
+
+**Touch:** swipe up = reject, swipe down = keep, swipe left/right = navigate, pinch = zoom
+(synced in compare), long-press = context menu.
+
+**Speed:** prefetch previews of the next/previous ~3 photos; thumbnails for the grid only.
+
+## 11. HTTP API (sketch, Phase 2)
+
+```
+GET  /api/assets?filter=undecided&cursor=…      paged list
+GET  /api/groups?kind=burst&cursor=…
+GET  /api/assets/{id}                           metadata + decision + group
+GET  /api/assets/{id}/thumb | /preview | /original
+POST /api/decisions        { changes: [{ asset, state?, picked?, rating? }] } → { batch }
+POST /api/undo  /api/redo
+GET  /api/apply/plan
+POST /api/apply            → { apply_id }
+GET  /api/events           SSE: scan / thumbnail / apply progress
+```
+
+## 12. Code layout
+
+```
+kerpic/
+  crates/core/    kerpic-core   domain types, SQLite schema & queries, grouping, Apply journal
+                                (no HTTP, no image decoding → easy to test, reusable by Tauri)
+  crates/media/   kerpic-media  format detection, EXIF, decoding, thumbnails, hashes
+                                (features: heic, raw)
+  crates/server/  kerpic        the binary: CLI (clap) + axum server + embedded UI
+  web/                          Svelte + TypeScript PWA (Phase 2)
+```
+
+Planned crates: `axum`, `tokio`, `tower-http`, `rusqlite` (bundled), `rusqlite_migration`,
+`clap`, `thiserror`, `anyhow`, `walkdir`, `notify`, `nom-exif`, `image`, `zune-jpeg`,
+`fast_image_resize`, `libheif-rs`, `rawler`, `blake3`, `image_hasher`, `rayon`,
+`rust-embed`, `proptest`. Dependencies are added when the phase that needs them starts.
+
+## 13. Roadmap
+
+### Phase 0 — safety & spike
+- [ ] One-off raw copy of the phone's DCIM to an external disk (there is no backup yet).
+- [ ] `kerpic probe <file>`: detect format, read EXIF, build a thumbnail, print timings —
+      for one JPEG, one Motion Photo, one HEIC and one DNG.
+
+### Phase 1 — CLI indexer (no UI)
+- [x] Workspace, schema, `kerpic init`.
+- [ ] `kerpic scan`: walk roots, hash, EXIF → `assets`/`files`; reconcile moved files.
+- [ ] Thumbnails and previews in parallel into `cache/`.
+- [ ] Duplicate and burst grouping (`grouping::bursts` has tests waiting).
+- [ ] `kerpic groups`: print groups for a first look at the clutter.
+
+### Phase 2 — server + minimal UI
+- [ ] axum API, embedded Svelte app, grid + loupe, keep/reject/undo.
+- [ ] Apply with journal, recovery and `--dry-run`; `proptest` crash tests.
+
+### Phase 3 — comparison
+- [ ] Stacks, pick-best, 2-up/4-up synchronized zoom, eliminate mode.
+- [ ] Perceptual-hash "similar" groups, blur score ranking.
+- [ ] Touch gestures, PWA manifest + service worker, preview prefetching.
+
+### Phase 4 — organizing & import
+- [ ] Upload from the phone's browser straight into `inbox/`; watch `inbox/` (`notify`).
+- [ ] Tags/albums, map view, XMP sidecar export (reject = rating −1).
+- [ ] Backup hooks (restic / rclone).
+
+### Later
+- Tauri 2 app (desktop + Android, on-device triage), CLIP similarity, faces.
