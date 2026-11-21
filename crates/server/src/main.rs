@@ -6,6 +6,8 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use kerpic_core::layout::Layout;
 
+mod probe_cmd;
+
 #[derive(Parser)]
 #[command(version, about = "Fast photo culling and organizing")]
 struct Cli {
@@ -21,8 +23,15 @@ struct Cli {
 enum Command {
     /// Create the home layout and database (safe to re-run).
     Init,
-    /// Inspect one file: format, metadata, decode/thumbnail timings. (Phase 0)
-    Probe { file: PathBuf },
+    /// Inspect files: format, metadata, hash, preview/thumbnail build, timings.
+    Probe {
+        /// Files or directories (directories are not searched recursively).
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// Write `<name>.preview.jpg` and `<name>.thumb.jpg` into this directory.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Index all roots: hashes, metadata, thumbnails. (Phase 1)
     Scan,
     /// Print duplicate / burst / similar groups. (Phase 1)
@@ -55,10 +64,7 @@ fn main() -> Result<()> {
                 layout.root(kerpic_core::model::RootKind::Inbox).display()
             );
         }
-        Command::Probe { file } => {
-            let probe = kerpic_media::probe(&file)?;
-            println!("{probe:#?}");
-        }
+        Command::Probe { files, out } => probe_cmd::run(&files, out.as_deref())?,
         Command::Scan | Command::Groups | Command::Apply { .. } | Command::Serve { .. } => {
             if !Layout::exists(&cli.home) {
                 bail!(

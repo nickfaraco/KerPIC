@@ -138,6 +138,8 @@ the process at random points and check that no file is lost or duplicated.
 | DNG, CR3, NEF, ARW, RAF, ORF, RW2 | EXIF | extract the **embedded JPEG preview** (`rawler`), decode RAW only if missing (feature `raw`) |
 | MP4, MOV | container metadata | `ffmpeg` frame grab if installed (optional) |
 
+- Capture times keep the recorded UTC offset when present (`OffsetTimeOriginal`);
+  without one they are wall-clock only. Container "zero" dates (MP4's 1904) count as unknown.
 - Thumbnails (~320 px) and previews (~2048 px) are generated once, in parallel (`rayon`),
   stored as JPEG in `cache/`, and keyed by content hash (a moved file keeps its cache).
 - The original file is served only for 1:1 zoom.
@@ -221,8 +223,11 @@ Planned crates: `axum`, `tokio`, `tower-http`, `rusqlite` (bundled), `rusqlite_m
 
 ### Phase 0 — safety & spike
 - [ ] One-off raw copy of the phone's DCIM to an external disk (there is no backup yet).
-- [ ] `kerpic probe <file>`: detect format, read EXIF, build a thumbnail, print timings —
-      for one JPEG, one Motion Photo, one HEIC and one DNG.
+- [x] `kerpic probe <files|dirs> [--out DIR]`: detect format, read metadata, hash, build
+      preview + thumbnail, print timings. Verified on generated JPEG/PNG/HEIC/MP4/MOV
+      samples and an EXIF-rotated JPEG.
+- [ ] Run it on real phone files (normal photo, Motion Photo, Ultra HDR, portrait shot,
+      screenshot, video) and, once available, a camera RAW.
 
 ### Phase 1 — CLI indexer (no UI)
 - [x] Workspace, schema, `kerpic init`.

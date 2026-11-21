@@ -5,7 +5,7 @@ members = ["crates/core", "crates/media", "crates/server"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.96"
 publish = false
 
 [workspace.lints.rust]
@@ -13,3 +13,8 @@ unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 dbg_macro = "warn"
+
+# Image decoding/resizing is very slow unoptimized; optimize dependencies even in
+# dev builds. Our own crates stay quick to compile. Use --release for real timings.
+[profile.dev.package."*"]
+opt-level = 3

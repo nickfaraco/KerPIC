@@ -8,7 +8,9 @@ Design and roadmap: [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Status
 
-Phase 1 skeleton: workspace, SQLite schema and `kerpic init`. Everything else is a stub.
+- Phase 0: `kerpic probe` works (metadata, hash, preview/thumbnail build, timings).
+- Phase 1 skeleton: workspace, SQLite schema and `kerpic init`. `scan`, `groups`,
+  `apply` and `serve` are stubs.
 
 ## Development
 
@@ -16,10 +18,27 @@ Phase 1 skeleton: workspace, SQLite schema and `kerpic init`. Everything else is
 cargo build
 cargo test
 cargo run -- --home dev-home init
-cargo run -- --home dev-home probe path/to/photo.jpg
 ```
 
-Optional system libraries for later phases: `libheif` (HEIC), `ffmpeg` (video thumbnails).
+### Probing files (Phase 0)
+
+```bash
+cargo run --release -- probe ~/phone-dump/DCIM/Camera --out /tmp/kerpic-previews
+```
+
+Prints capture time, camera, dimensions, GPS, Motion Photo / Ultra HDR flags, where the
+preview came from and a timing breakdown per file. Directories are expanded one level.
+With `--out`, writes `<name>.preview.jpg` (2048 px) and `<name>.thumb.jpg` (320 px).
+Use `--release` for meaningful timings.
+
+### System dependencies
+
+| Library | Needed for | Without it |
+|---|---|---|
+| `libheif` ≥ 1.17 (`brew install libheif`) | HEIC/HEIF/AVIF (Cargo feature `heic`, on by default) | build with `--no-default-features --features raw` |
+| `ffmpeg` on `PATH` | video thumbnails (runtime only) | videos get metadata but no preview |
+
+The `raw` feature (camera RAW previews via `rawler`, LGPL-2.1) is pure Rust and on by default.
 
 ## Layout
 

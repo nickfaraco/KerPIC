@@ -1,10 +1,23 @@
 //! kerpic-media: everything that reads image/video bytes.
 //!
-//! Format detection, EXIF, decoding, thumbnails and hashing live here so that
+//! Format detection, metadata, decoding, thumbnails and hashing live here so that
 //! `kerpic-core` stays free of heavy native dependencies.
+//!
+//! Cargo features: `heic` (HEIC/HEIF/AVIF via system libheif) and `raw` (camera RAW
+//! previews via rawler). Both are on by default.
 
-use std::path::Path;
-use std::time::Duration;
+use std::path::PathBuf;
+
+pub mod decode;
+pub mod hash;
+pub mod meta;
+pub mod probe;
+pub mod thumb;
+
+pub use decode::{Decoded, PreviewSource};
+pub use hash::Hash;
+pub use meta::{CaptureTime, Metadata};
+pub use probe::{PreviewInfo, Probe, Timings, probe};
 
 /// File formats kerpic understands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -25,7 +38,7 @@ pub enum Format {
 impl Format {
     /// Detect the format from the file extension (case-insensitive).
     /// Content sniffing can come later if extensions turn out to be unreliable.
-    pub fn from_path(path: &Path) -> Option<Format> {
+    pub fn from_path(path: &std::path::Path) -> Option<Format> {
         let ext = path.extension()?.to_str()?.to_ascii_lowercase();
         Some(match ext.as_str() {
             "jpg" | "jpeg" => Format::Jpeg,
@@ -61,51 +74,74 @@ impl Format {
     pub fn is_video(self) -> bool {
         matches!(self, Format::Mp4 | Format::Mov)
     }
+
+    /// The Cargo feature this format needs, if that feature is disabled in this build.
+    pub fn missing_feature(self) -> Option<&'static str> {
+        match self {
+            Format::Heif | Format::Avif if !cfg!(feature = "heic") => Some("heic"),
+            Format::Raw if !cfg!(feature = "raw") => Some("raw"),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for Format {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("I/O error on {path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
     #[error("unsupported file type: {0}")]
-    Unsupported(String),
-    #[error("not implemented yet: {0}")]
-    NotImplemented(&'static str),
+    Unsupported(PathBuf),
+
+    #[error("{format} files need the `{feature}` Cargo feature, which is disabled in this build")]
+    FeatureDisabled {
+        format: Format,
+        feature: &'static str,
+    },
+
+    #[error("cannot decode: {0}")]
+    Decode(String),
+
+    #[error("no preview available: {0}")]
+    NoPreview(String),
+
+    #[error(transparent)]
+    Image(#[from] image::ImageError),
+
+    #[error("resize failed: {0}")]
+    Resize(#[from] fast_image_resize::ResizeError),
 }
 
-/// What `probe` learns about a single file (Phase 0 spike).
-#[derive(Debug)]
-pub struct Probe {
-    pub format: Format,
-    pub width: Option<u32>,
-    pub height: Option<u32>,
-    /// EXIF DateTimeOriginal, as Unix ms, if present.
-    pub taken_at_ms: Option<i64>,
-    pub camera: Option<String>,
-    pub timings: Timings,
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// Attach the offending path to `std::io::Error`s.
+pub(crate) trait IoResultExt<T> {
+    fn with_path(self, path: &std::path::Path) -> Result<T>;
 }
 
-#[derive(Debug, Default)]
-pub struct Timings {
-    pub exif: Duration,
-    pub decode: Duration,
-    pub resize: Duration,
-    pub hash: Duration,
-}
-
-/// Phase 0 spike: read metadata, decode, build a thumbnail and hash one file,
-/// timing each step.
-///
-/// 🦀 Phase 0 exercise. Suggested crates: `nom-exif` (EXIF for JPEG/HEIC/MP4),
-///    `image` (decode), `fast_image_resize` (resize), `blake3` (hash),
-///    `libheif-rs` (HEIC, behind a `heic` feature), `rawler` (RAW previews).
-pub fn probe(path: &Path) -> Result<Probe, Error> {
-    let _format =
-        Format::from_path(path).ok_or_else(|| Error::Unsupported(path.display().to_string()))?;
-    Err(Error::NotImplemented("kerpic_media::probe (Phase 0)"))
+impl<T> IoResultExt<T> for std::io::Result<T> {
+    fn with_path(self, path: &std::path::Path) -> Result<T> {
+        self.map_err(|source| Error::Io {
+            path: path.to_owned(),
+            source,
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
     fn detects_formats_case_insensitively() {
