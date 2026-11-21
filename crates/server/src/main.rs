@@ -7,6 +7,7 @@ use clap::{Parser, Subcommand};
 use kerpic_core::layout::Layout;
 
 mod probe_cmd;
+mod scan_cmd;
 
 #[derive(Parser)]
 #[command(version, about = "Fast photo culling and organizing")]
@@ -32,8 +33,12 @@ enum Command {
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// Index all roots: hashes, metadata, thumbnails. (Phase 1)
-    Scan,
+    /// Index inbox/ and library/: hashes, metadata, previews and thumbnails.
+    Scan {
+        /// Worker threads (default: one per CPU).
+        #[arg(long)]
+        jobs: Option<usize>,
+    },
     /// Print duplicate / burst / similar groups. (Phase 1)
     Groups,
     /// Move keepers to library/ and rejects to trash/. (Phase 2)
@@ -65,15 +70,24 @@ fn main() -> Result<()> {
             );
         }
         Command::Probe { files, out } => probe_cmd::run(&files, out.as_deref())?,
-        Command::Scan | Command::Groups | Command::Apply { .. } | Command::Serve { .. } => {
-            if !Layout::exists(&cli.home) {
-                bail!(
-                    "{} is not a kerpic home — run `kerpic init` first",
-                    cli.home.display()
-                );
-            }
+        Command::Scan { jobs } => {
+            require_home(&cli.home)?;
+            scan_cmd::run(&layout, jobs)?;
+        }
+        Command::Groups | Command::Apply { .. } | Command::Serve { .. } => {
+            require_home(&cli.home)?;
             bail!("not implemented yet — see the roadmap in ARCHITECTURE.md");
         }
+    }
+    Ok(())
+}
+
+fn require_home(home: &std::path::Path) -> Result<()> {
+    if !Layout::exists(home) {
+        bail!(
+            "{} is not a kerpic home — run `kerpic init` first",
+            home.display()
+        );
     }
     Ok(())
 }

@@ -6,8 +6,28 @@ use crate::Error;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct AssetId(pub i64);
 
+/// Primary key of a row in `files`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FileId(pub i64);
+
+/// Primary key of a row in `roots`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RootId(pub i64);
+
+/// A 32-byte BLAKE3 content hash.
+pub type ContentHash = [u8; 32];
+
+/// Lowercase hex of a content hash (used for cache file names).
+pub fn hash_hex(hash: &ContentHash) -> String {
+    use std::fmt::Write;
+    hash.iter().fold(String::with_capacity(64), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
 /// Defines a fieldless enum stored in SQLite as TEXT, with `as_str` and `FromStr`.
-/// The strings must match the CHECK constraints in `migrations/0001_init.sql`.
+/// The strings must match the CHECK constraints in `migrations/`.
 macro_rules! text_enum {
     ($(#[$meta:meta])* $name:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
         $(#[$meta])*
@@ -53,6 +73,28 @@ text_enum! {
 text_enum! {
     /// The triage verdict for an asset.
     DecisionState { Undecided => "undecided", Keep => "keep", Reject => "reject" }
+}
+
+text_enum! {
+    /// Where an asset's capture time came from, from most to least trustworthy.
+    TimeSource { Metadata => "metadata", Filename => "filename", Mtime => "mtime" }
+}
+
+text_enum! {
+    /// Whether a file is present on disk (as of the last scan).
+    FileState { Present => "present", Missing => "missing" }
+}
+
+/// What a file *is* (as opposed to [`FileRole`], what it *does* within its asset).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MediaKind {
+    /// A normal image: JPEG, HEIF, PNG, …
+    Still,
+    /// Camera RAW.
+    Raw,
+    Video,
+    /// XMP sidecar.
+    Sidecar,
 }
 
 text_enum! {

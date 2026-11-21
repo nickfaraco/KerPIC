@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::error::IoResultExt;
-use crate::model::RootKind;
+use crate::model::{ContentHash, RootKind, hash_hex};
 use crate::{Result, db};
 
 /// Paths inside a kerpic home directory.
@@ -26,6 +26,24 @@ impl Layout {
     }
     pub fn root(&self, kind: RootKind) -> PathBuf {
         self.home.join(kind.as_str())
+    }
+
+    /// `cache/thumbs/ab/abcdef….jpg` (~320 px), keyed by the content hash.
+    pub fn thumb_path(&self, hash: &ContentHash) -> PathBuf {
+        self.cache_file("thumbs", hash)
+    }
+
+    /// `cache/previews/ab/abcdef….jpg` (~2048 px), keyed by the content hash.
+    pub fn preview_path(&self, hash: &ContentHash) -> PathBuf {
+        self.cache_file("previews", hash)
+    }
+
+    fn cache_file(&self, kind: &str, hash: &ContentHash) -> PathBuf {
+        let hex = hash_hex(hash);
+        self.cache()
+            .join(kind)
+            .join(&hex[..2])
+            .join(format!("{hex}.jpg"))
     }
 
     /// Create the directory structure and the database, and register the default
@@ -79,5 +97,20 @@ mod tests {
         assert_eq!(roots, RootKind::ALL.len() as i64);
 
         fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn cache_paths_are_sharded_by_hash_prefix() {
+        let layout = Layout::new("/h");
+        let mut hash = [0u8; 32];
+        hash[0] = 0xab;
+        let thumb = layout.thumb_path(&hash);
+        assert!(thumb.starts_with("/h/cache/thumbs/ab"));
+        assert_eq!(thumb.file_name().unwrap().len(), 64 + 4);
+        assert!(
+            layout
+                .preview_path(&hash)
+                .starts_with("/h/cache/previews/ab")
+        );
     }
 }

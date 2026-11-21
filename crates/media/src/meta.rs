@@ -6,6 +6,7 @@
 use std::fmt;
 use std::path::Path;
 
+use crate::Format;
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDateTime, TimeZone};
 use nom_exif::{
     EntryValue, Exif, ExifDateTime, ExifTag, GPSInfo, MediaKind, MediaParser, MediaSource,
@@ -31,6 +32,18 @@ pub struct Metadata {
     /// JPEG with an HDR gain map (Ultra HDR).
     pub ultra_hdr: bool,
     pub warnings: Vec<String>,
+}
+
+impl Metadata {
+    /// Width × height as displayed, i.e. swapped for EXIF orientations 5–8 (90° turns).
+    pub fn display_dimensions(&self) -> Option<(u32, u32)> {
+        let (w, h) = (self.width?, self.height?);
+        Some(if matches!(self.orientation, Some(5..=8)) {
+            (h, w)
+        } else {
+            (w, h)
+        })
+    }
 }
 
 /// When a photo was taken.
@@ -100,6 +113,15 @@ pub fn read_metadata(path: &Path) -> Metadata {
             Ok(track) => fill_from_track(&mut meta, &track),
             Err(e) => meta.warnings.push(format!("track info: {e}")),
         },
+    }
+    meta
+}
+
+/// [`read_metadata`] plus checks that need the file's bytes (Ultra HDR for JPEG).
+pub fn read_metadata_with_bytes(path: &Path, format: Format, bytes: Option<&[u8]>) -> Metadata {
+    let mut meta = read_metadata(path);
+    if let (Format::Jpeg, Some(bytes)) = (format, bytes) {
+        meta.ultra_hdr = is_ultra_hdr(bytes);
     }
     meta
 }
@@ -180,6 +202,81 @@ fn capture_time(datetime: ExifDateTime, offset: Option<&str>, subsec: Option<&st
         }
     }
     time
+}
+
+/// Capture time encoded in a file name, as Android cameras and apps write them:
+///
+/// | Example | Pattern |
+/// |---|---|
+/// | `IMG_20261102_111500.jpg`, `VID_20261102_111500.mp4` | `YYYYMMDD_HHMMSS` |
+/// | `PXL_20261102_101500123.jpg` | `YYYYMMDD_HHMMSSmmm` |
+/// | `Screenshot_2026-11-02-11-15-00-123_com.app.png` | `YYYY-MM-DD-HH-MM-SS[-mmm]` |
+/// | `signal-2026-11-02-111500.jpg` | `YYYY-MM-DD-HHMMSS` |
+/// | `20261102111500.jpg` | `YYYYMMDDHHMMSS` |
+/// | `IMG-20261102-WA0001.jpg` | date only → midnight |
+///
+/// The result is wall-clock time with no offset. Years outside 1990–2100 are rejected.
+pub fn time_from_filename(name: &str) -> Option<NaiveDateTime> {
+    let runs: Vec<&str> = name
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|r| !r.is_empty())
+        .collect();
+
+    for (i, run) in runs.iter().enumerate() {
+        let next = |k: usize| runs.get(i + k).copied();
+        let found = match run.len() {
+            // YYYYMMDD, then optionally HHMMSS[mmm]
+            8 => {
+                date(&run[..4], &run[4..6], &run[6..8]).map(|d| (d, next(1).and_then(compact_time)))
+            }
+            // YYYYMMDDHHMMSS[mmm] in one run
+            14 | 17 => {
+                date(&run[..4], &run[4..6], &run[6..8]).map(|d| (d, compact_time(&run[8..])))
+            }
+            // YYYY-MM-DD, then HH-MM-SS[-mmm] or HHMMSS[mmm]
+            4 => match (next(1), next(2)) {
+                (Some(m), Some(d)) if m.len() == 2 && d.len() == 2 => date(run, m, d).map(|day| {
+                    let time = match (next(3), next(4), next(5)) {
+                        (Some(h), Some(mi), Some(s)) if [h, mi, s].iter().all(|x| x.len() == 2) => {
+                            let ms = next(6).filter(|x| x.len() == 3);
+                            time(h, mi, s, ms)
+                        }
+                        (Some(hms), ..) => compact_time(hms),
+                        _ => None,
+                    };
+                    (day, time)
+                }),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((day, time)) = found {
+            return Some(day.and_time(time.unwrap_or_default()));
+        }
+    }
+    None
+}
+
+fn date(y: &str, m: &str, d: &str) -> Option<chrono::NaiveDate> {
+    let year: i32 = y.parse().ok()?;
+    if !(1990..=2100).contains(&year) {
+        return None;
+    }
+    chrono::NaiveDate::from_ymd_opt(year, m.parse().ok()?, d.parse().ok()?)
+}
+
+/// `HHMMSS` or `HHMMSSmmm`.
+fn compact_time(s: &str) -> Option<chrono::NaiveTime> {
+    match s.len() {
+        6 => time(&s[..2], &s[2..4], &s[4..6], None),
+        9 => time(&s[..2], &s[2..4], &s[4..6], Some(&s[6..9])),
+        _ => None,
+    }
+}
+
+fn time(h: &str, m: &str, s: &str, ms: Option<&str>) -> Option<chrono::NaiveTime> {
+    let ms: u32 = ms.map_or(Some(0), |ms| ms.parse().ok())?;
+    chrono::NaiveTime::from_hms_milli_opt(h.parse().ok()?, m.parse().ok()?, s.parse().ok()?, ms)
 }
 
 /// Files without a real date often carry a format's "zero" instead: 1904-01-01 for
@@ -320,6 +417,60 @@ mod tests {
             Some("Google Pixel 8")
         );
         assert_eq!(camera(None, s("Pixel 8")).as_deref(), Some("Pixel 8"));
+    }
+
+    #[test]
+    fn dates_from_android_file_names() {
+        let t = |name: &str| {
+            time_from_filename(name).map(|t| t.format("%Y-%m-%d %H:%M:%S%.3f").to_string())
+        };
+        assert_eq!(
+            t("IMG_20261102_111500.jpg").as_deref(),
+            Some("2026-11-02 11:15:00.000")
+        );
+        assert_eq!(
+            t("VID_20261102_111500.mp4").as_deref(),
+            Some("2026-11-02 11:15:00.000")
+        );
+        assert_eq!(
+            t("PXL_20261102_101500123.MP.jpg").as_deref(),
+            Some("2026-11-02 10:15:00.123")
+        );
+        assert_eq!(
+            t("Screenshot_2026-11-02-11-15-00-123_com.app.png").as_deref(),
+            Some("2026-11-02 11:15:00.123")
+        );
+        assert_eq!(
+            t("Screenshot_2026-11-02-11-15-00_com.app.png").as_deref(),
+            Some("2026-11-02 11:15:00.000")
+        );
+        assert_eq!(
+            t("signal-2026-11-02-111500.jpg").as_deref(),
+            Some("2026-11-02 11:15:00.000")
+        );
+        assert_eq!(
+            t("20261102111500.jpg").as_deref(),
+            Some("2026-11-02 11:15:00.000")
+        );
+        assert_eq!(
+            t("IMG-20261102-WA0001.jpg").as_deref(),
+            Some("2026-11-02 00:00:00.000")
+        );
+        assert_eq!(t("DSC_0001.JPG"), None);
+        assert_eq!(t("IMG_99991340_000000.jpg"), None, "invalid date");
+        assert_eq!(t("holiday.jpg"), None);
+    }
+
+    #[test]
+    fn display_dimensions_follow_orientation() {
+        let meta = |o| Metadata {
+            width: Some(4000),
+            height: Some(3000),
+            orientation: Some(o),
+            ..Default::default()
+        };
+        assert_eq!(meta(1).display_dimensions(), Some((4000, 3000)));
+        assert_eq!(meta(6).display_dimensions(), Some((3000, 4000)));
     }
 
     #[test]

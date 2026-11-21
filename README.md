@@ -9,8 +9,8 @@ Design and roadmap: [ARCHITECTURE.md](ARCHITECTURE.md).
 ## Status
 
 - Phase 0: `kerpic probe` works (metadata, hash, preview/thumbnail build, timings).
-- Phase 1 skeleton: workspace, SQLite schema and `kerpic init`. `scan`, `groups`,
-  `apply` and `serve` are stubs.
+- Phase 1: `kerpic init` and `kerpic scan` work (index, pairing, previews).
+  `groups`, `apply` and `serve` are stubs.
 
 ## Development
 
@@ -19,6 +19,16 @@ cargo build
 cargo test
 cargo run -- --home dev-home init
 ```
+
+### Indexing a library
+
+```bash
+cargo run --release -- --home ~/Photos init      # creates inbox/, library/, trash/, cache/, kerpic.db
+cp -R /path/to/phone/DCIM/Camera ~/Photos/inbox/
+cargo run --release -- --home ~/Photos scan      # re-run any time; only changes are processed
+```
+
+`--jobs N` limits worker threads (default: one per CPU). `KERPIC_HOME` can replace `--home`.
 
 ### Probing files (Phase 0)
 
@@ -46,5 +56,6 @@ The `raw` feature (camera RAW previews via `rawler`, LGPL-2.1) is pure Rust and 
 |---|---|
 | `crates/core` | domain model, schema/migrations, grouping, Apply journal |
 | `crates/media` | format detection, EXIF, decoding, thumbnails |
+| `crates/index` | the scan pipeline (walk, reconcile, pair, parallel hashing/rendering) |
 | `crates/server` | the `kerpic` binary: CLI now, HTTP server + embedded UI in Phase 2 |
 | `web/` | Svelte PWA (Phase 2) |

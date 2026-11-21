@@ -100,6 +100,36 @@ Schema: [`crates/core/migrations/0001_init.sql`](crates/core/migrations/0001_ini
 - Decisions are attached to the asset, not to a path. When a rescan finds a path gone and a
   new path with the same content hash, the file row is moved, and the decision stays.
 - Change detection uses `(size, mtime)`; the hash is only recomputed when they change.
+  A file whose mtime changed but whose content did not is just "touched".
+- Files deleted from disk are marked `missing`, never deleted from the index, so their
+  decisions survive; if the same content shows up again anywhere it is reattached.
+  A root folder that can't be found (unplugged drive) is skipped entirely.
+
+**Pairing** (same folder, same name stem, case-insensitive; `kerpic_core::scan`)
+
+- `IMG_1.JPG` + `IMG_1.DNG` + `IMG_1.xmp` (or `IMG_1.DNG.xmp`) form one asset.
+- Primary = the still image if there is exactly one, else the first RAW, else the video.
+  Other files get the role `raw`, `video` or `sidecar`. A JPEG that arrives next to a
+  RAW-only asset becomes its primary.
+- Two stills with the same stem (`IMG_1.jpg` + `IMG_1.heic`) are ambiguous: nothing is
+  paired. An XMP with no media partner is not indexed.
+- Known gaps: two *existing* assets that later end up side by side are not merged, and
+  Pixel RAW names (`….RAW-01.MP.COVER.jpg` / `….RAW-02.ORIGINAL.dng`) don't share a stem.
+
+**Capture time** (`assets.taken_at`, `taken_at_source`)
+
+- Source, in order: file metadata (EXIF / video) → date in the file name (Android patterns
+  such as `IMG_20261102_111500`, `Screenshot_2026-11-02-11-15-00`, `IMG-20261102-WA0001`)
+  → file mtime. `taken_at_source` records which one, so the UI can flag guesses.
+- Stored as the true UTC instant (ms) when the offset is known (`tz_offset_min` set: EXIF
+  offset, video UTC dates, mtime + this machine's timezone); otherwise wall-clock time
+  stored as if it were UTC, with `tz_offset_min` NULL.
+
+**Scan pipeline** (`kerpic-index`): walk → classify against the DB → hash new/changed
+files in parallel → match moves by hash → pair → commit structure (one transaction) →
+read metadata + render previews in parallel for assets with `indexed_at IS NULL`, plus any
+preview missing from the cache → batched commits. Interrupted scans resume where they
+stopped; files whose preview failed keep `files.error` and are not retried until they change.
 
 ## 6. Decisions and undo
 
@@ -210,6 +240,8 @@ kerpic/
                                 (no HTTP, no image decoding → easy to test, reusable by Tauri)
   crates/media/   kerpic-media  format detection, EXIF, decoding, thumbnails, hashes
                                 (features: heic, raw)
+  crates/index/   kerpic-index  the scan pipeline: walk, reconcile, pair, parallel
+                                hashing and rendering (core + media + rayon)
   crates/server/  kerpic        the binary: CLI (clap) + axum server + embedded UI
   web/                          Svelte + TypeScript PWA (Phase 2)
 ```
@@ -231,8 +263,10 @@ Planned crates: `axum`, `tokio`, `tower-http`, `rusqlite` (bundled), `rusqlite_m
 
 ### Phase 1 — CLI indexer (no UI)
 - [x] Workspace, schema, `kerpic init`.
-- [ ] `kerpic scan`: walk roots, hash, EXIF → `assets`/`files`; reconcile moved files.
-- [ ] Thumbnails and previews in parallel into `cache/`.
+- [x] `kerpic scan`: walk roots, hash, metadata → `assets`/`files`; reconcile moved,
+      changed and missing files; RAW+JPEG/XMP pairing; capture-time fallbacks.
+- [x] Thumbnails and previews in parallel into `cache/`.
+- [ ] Prune cache entries whose content is no longer indexed.
 - [ ] Duplicate and burst grouping (`grouping::bursts` has tests waiting).
 - [ ] `kerpic groups`: print groups for a first look at the clutter.
 

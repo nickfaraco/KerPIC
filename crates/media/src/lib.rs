@@ -12,12 +12,14 @@ pub mod decode;
 pub mod hash;
 pub mod meta;
 pub mod probe;
+pub mod render;
 pub mod thumb;
 
 pub use decode::{Decoded, PreviewSource};
 pub use hash::Hash;
 pub use meta::{CaptureTime, Metadata};
 pub use probe::{PreviewInfo, Probe, Timings, probe};
+pub use render::{Loaded, Rendered, read_and_hash, render};
 
 /// File formats kerpic understands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

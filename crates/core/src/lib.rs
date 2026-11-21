@@ -8,5 +8,9 @@ pub mod error;
 pub mod grouping;
 pub mod layout;
 pub mod model;
+pub mod scan;
+pub mod store;
 
 pub use error::{Error, Result};
+/// Re-exported so every crate uses the same SQLite bindings.
+pub use rusqlite;

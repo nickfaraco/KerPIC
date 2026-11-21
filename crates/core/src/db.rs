@@ -8,7 +8,10 @@ use rusqlite_migration::{M, Migrations};
 use crate::Result;
 
 /// Schema migrations, applied in order. Never edit a released migration — add a new one.
-const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_init.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/0001_init.sql"),
+    include_str!("../migrations/0002_scan.sql"),
+];
 
 fn migrations() -> Migrations<'static> {
     Migrations::new(MIGRATIONS.iter().map(|sql| M::up(sql)).collect())

@@ -845,6 +845,7 @@ dependencies = [
  "anyhow",
  "clap",
  "kerpic-core",
+ "kerpic-index",
  "kerpic-media",
 ]
 
@@ -855,6 +856,19 @@ dependencies = [
  "rusqlite",
  "rusqlite_migration",
  "thiserror",
+]
+
+[[package]]
+name = "kerpic-index"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "image",
+ "kerpic-core",
+ "kerpic-media",
+ "rayon",
+ "thiserror",
+ "walkdir",
 ]
 
 [[package]]

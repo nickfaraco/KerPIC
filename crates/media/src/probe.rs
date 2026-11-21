@@ -1,14 +1,13 @@
 //! Phase 0 spike: run the whole per-file pipeline once and time every step.
-//! Phase 1's indexer reuses the same building blocks.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::decode::{self, PreviewSource};
-use crate::hash::{self, Hash};
+use crate::decode::PreviewSource;
+use crate::hash::Hash;
 use crate::meta::{self, Metadata};
-use crate::thumb::{self, PREVIEW_EDGE, PREVIEW_QUALITY, THUMB_EDGE, THUMB_QUALITY};
+use crate::render::{self, Rendered, timed};
 use crate::{Error, Format, IoResultExt, Result};
 
 /// Everything learned about one file.
@@ -63,101 +62,54 @@ pub fn probe(path: &Path, out: Option<&Path>) -> Result<Probe> {
     }
     let file_size = fs::metadata(path).with_path(path)?.len();
 
-    // Stills are read into memory once (hash + decode); videos are streamed.
-    let (bytes, hash) = if format.is_video() {
-        let (hash, t) = timed(|| hash::hash_file(path));
-        timings.hash = t;
-        (None, hash?)
-    } else {
-        let (bytes, t) = timed(|| fs::read(path).with_path(path));
-        timings.read = t;
-        let bytes = bytes?;
-        let (hash, t) = timed(|| hash::hash_bytes(&bytes));
-        timings.hash = t;
-        (Some(bytes), hash)
-    };
+    let loaded = render::read_and_hash(path, format)?;
+    timings.read = loaded.read_time;
+    timings.hash = loaded.hash_time;
 
-    let (mut metadata, t) = timed(|| meta::read_metadata(path));
-    if let (Format::Jpeg, Some(bytes)) = (format, &bytes) {
-        metadata.ultra_hdr = meta::is_ultra_hdr(bytes);
-    }
+    let (metadata, t) =
+        timed(|| meta::read_metadata_with_bytes(path, format, loaded.bytes.as_deref()));
     timings.metadata = t;
 
-    let preview = build_preview(path, bytes.as_deref(), format, &metadata, out, &mut timings);
+    let preview = render::render(path, loaded.bytes.as_deref(), format, &metadata).and_then(|r| {
+        timings.decode = r.timings.decode;
+        timings.resize = r.timings.resize;
+        timings.encode = r.timings.encode;
+        write_outputs(path, &r, out).map(|written| PreviewInfo {
+            source: r.source,
+            decoded: r.decoded,
+            preview: r.preview,
+            thumb: r.thumb,
+            preview_bytes: r.preview_jpeg.len(),
+            thumb_bytes: r.thumb_jpeg.len(),
+            written,
+        })
+    });
     timings.total = start.elapsed();
 
     Ok(Probe {
         path: path.to_owned(),
         format,
         file_size,
-        hash,
+        hash: loaded.hash,
         metadata,
         preview,
         timings,
     })
 }
 
-fn build_preview(
+fn write_outputs(
     path: &Path,
-    bytes: Option<&[u8]>,
-    format: Format,
-    metadata: &Metadata,
+    r: &Rendered,
     out: Option<&Path>,
-    timings: &mut Timings,
-) -> Result<PreviewInfo> {
-    let (decoded, t) = timed(|| match bytes {
-        Some(bytes) => decode::decode_image(bytes, format, metadata),
-        None => decode::decode_video_frame(path, metadata),
-    });
-    timings.decode = t;
-    let decoded = decoded?;
-
-    // The thumbnail is made from the preview: much cheaper than from the original.
-    let (resized, t) = timed(|| -> Result<_> {
-        let preview = thumb::resize(&decoded.image, PREVIEW_EDGE)?;
-        let small = thumb::resize_rgb(&preview, THUMB_EDGE)?;
-        Ok((preview, small))
-    });
-    timings.resize = t;
-    let (preview, small) = resized?;
-
-    let (encoded, t) = timed(|| -> Result<_> {
-        Ok((
-            thumb::encode_jpeg(&preview, PREVIEW_QUALITY)?,
-            thumb::encode_jpeg(&small, THUMB_QUALITY)?,
-        ))
-    });
-    timings.encode = t;
-    let (preview_jpeg, thumb_jpeg) = encoded?;
-
-    let written = match out {
-        Some(dir) => {
-            fs::create_dir_all(dir).with_path(dir)?;
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            let preview_path = dir.join(format!("{name}.preview.jpg"));
-            let thumb_path = dir.join(format!("{name}.thumb.jpg"));
-            fs::write(&preview_path, &preview_jpeg).with_path(&preview_path)?;
-            fs::write(&thumb_path, &thumb_jpeg).with_path(&thumb_path)?;
-            Some((preview_path, thumb_path))
-        }
-        None => None,
-    };
-
-    Ok(PreviewInfo {
-        source: decoded.source,
-        decoded: (decoded.image.width(), decoded.image.height()),
-        preview: preview.dimensions(),
-        thumb: small.dimensions(),
-        preview_bytes: preview_jpeg.len(),
-        thumb_bytes: thumb_jpeg.len(),
-        written,
-    })
-}
-
-fn timed<T>(f: impl FnOnce() -> T) -> (T, Duration) {
-    let start = Instant::now();
-    let value = f();
-    (value, start.elapsed())
+) -> Result<Option<(PathBuf, PathBuf)>> {
+    let Some(dir) = out else { return Ok(None) };
+    fs::create_dir_all(dir).with_path(dir)?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let preview_path = dir.join(format!("{name}.preview.jpg"));
+    let thumb_path = dir.join(format!("{name}.thumb.jpg"));
+    fs::write(&preview_path, &r.preview_jpeg).with_path(&preview_path)?;
+    fs::write(&thumb_path, &r.thumb_jpeg).with_path(&thumb_path)?;
+    Ok(Some((preview_path, thumb_path)))
 }
 
 #[cfg(test)]
@@ -186,7 +138,10 @@ mod tests {
         let probe = probe(&path, Some(&out)).unwrap();
 
         assert_eq!(probe.format, Format::Jpeg);
-        assert_eq!(probe.hash, hash::hash_bytes(&fs::read(&path).unwrap()));
+        assert_eq!(
+            probe.hash,
+            crate::hash::hash_bytes(&fs::read(&path).unwrap())
+        );
         assert!(probe.metadata.taken_at.is_none(), "no EXIF is fine");
         assert!(!probe.metadata.motion_photo && !probe.metadata.ultra_hdr);
 
@@ -212,7 +167,7 @@ mod tests {
         let probe = probe(&path, None).unwrap();
         assert!(probe.preview.is_err());
         assert_eq!(probe.file_size, data.len() as u64);
-        assert_eq!(probe.hash, hash::hash_bytes(data));
+        assert_eq!(probe.hash, crate::hash::hash_bytes(data));
 
         fs::remove_dir_all(&dir).unwrap();
     }
