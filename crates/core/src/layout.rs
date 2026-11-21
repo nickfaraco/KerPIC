@@ -38,6 +38,12 @@ impl Layout {
         self.cache_file("previews", hash)
     }
 
+    /// `cache/full/ab/abcdef….jpg`: full-resolution renders for zooming into formats
+    /// browsers can't show (HEIC, RAW). Created on demand, pruned by size.
+    pub fn full_path(&self, hash: &ContentHash) -> PathBuf {
+        self.cache_file("full", hash)
+    }
+
     fn cache_file(&self, kind: &str, hash: &ContentHash) -> PathBuf {
         let hex = hash_hex(hash);
         self.cache()

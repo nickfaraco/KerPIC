@@ -70,6 +70,8 @@ pub struct ScanReport {
     pub indexed: usize,
     /// Assets whose preview + thumbnail were (re)generated.
     pub rendered: usize,
+    /// Assets whose perceptual hash and sharpness were computed.
+    pub analyzed: usize,
     /// Ops settled from an apply that was interrupted earlier.
     pub recovered: kerpic_core::apply::RecoveryReport,
     /// Duplicate and burst groups after the scan (rebuilt every time).

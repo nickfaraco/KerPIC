@@ -5,6 +5,7 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use crate::analysis;
 use crate::decode::{self, PreviewSource};
 use crate::hash::{self, Hash};
 use crate::meta::Metadata;
@@ -52,6 +53,10 @@ pub struct Rendered {
     pub preview: (u32, u32),
     pub thumb_jpeg: Vec<u8>,
     pub thumb: (u32, u32),
+    /// Perceptual hash of the preview (see [`crate::analysis::dhash`]).
+    pub dhash: u64,
+    /// Sharpness of the preview (see [`crate::analysis::sharpness`]).
+    pub sharpness: f32,
     pub timings: RenderTimings,
 }
 
@@ -104,12 +109,47 @@ pub fn render(
         preview_jpeg,
         thumb: small.dimensions(),
         thumb_jpeg,
+        dhash: analysis::dhash(&preview),
+        sharpness: analysis::sharpness(&preview),
         timings,
     })
 }
+
+/// Full-resolution, upright JPEG of a still image: used to zoom into formats browsers
+/// can't show (HEIC, AVIF, RAW).
+pub fn render_full(bytes: &[u8], format: Format, metadata: &Metadata) -> Result<Vec<u8>> {
+    let decoded = decode::decode_image(bytes, format, metadata)?;
+    let rgb = decoded.image.to_rgb8();
+    thumb::encode_jpeg(&rgb, FULL_QUALITY)
+}
+
+/// JPEG quality of full-resolution zoom renders.
+pub const FULL_QUALITY: u8 = 90;
 
 pub(crate) fn timed<T>(f: impl FnOnce() -> T) -> (T, Duration) {
     let start = Instant::now();
     let value = f();
     (value, start.elapsed())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{ImageFormat, RgbImage};
+    use std::io::Cursor;
+
+    #[test]
+    fn full_render_keeps_size_and_applies_orientation() {
+        let mut png = Vec::new();
+        RgbImage::new(30, 20)
+            .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+            .unwrap();
+        let meta = Metadata {
+            orientation: Some(6),
+            ..Metadata::default()
+        };
+        let jpeg = render_full(&png, Format::Png, &meta).unwrap();
+        let back = image::load_from_memory(&jpeg).unwrap();
+        assert_eq!((back.width(), back.height()), (20, 30));
+    }
 }

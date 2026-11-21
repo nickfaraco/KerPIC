@@ -21,6 +21,8 @@ pub struct AppState {
     pub db: Mutex<Connection>,
     /// Held while a scan or apply runs: one at a time.
     pub jobs: tokio::sync::Mutex<()>,
+    /// Size limit of `cache/full/` (full-resolution zoom renders), in bytes.
+    pub full_cache_bytes: u64,
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
@@ -29,9 +31,11 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/assets", get(api::list_assets))
         .route("/api/assets/{id}", get(api::asset_detail))
         .route("/api/assets/{id}/original", get(api::original))
+        .route("/api/assets/{id}/full", get(api::full))
         .route("/api/thumb/{hash}", get(api::thumb))
         .route("/api/preview/{hash}", get(api::preview))
         .route("/api/groups", get(api::groups))
+        .route("/api/groups/{id}", get(api::group_detail))
         .route("/api/groups/{id}/pick", post(api::pick))
         .route("/api/decisions", post(api::decisions))
         .route("/api/undo", post(api::undo))
@@ -46,7 +50,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .with_state(state)
 }
 
-pub fn run(layout: Layout, addr: &str) -> Result<()> {
+pub fn run(layout: Layout, addr: &str, full_cache_mb: u64) -> Result<()> {
     let addr: SocketAddr = addr
         .parse()
         .with_context(|| format!("invalid address {addr:?}"))?;
@@ -64,6 +68,7 @@ pub fn run(layout: Layout, addr: &str) -> Result<()> {
         layout,
         db: Mutex::new(conn),
         jobs: tokio::sync::Mutex::new(()),
+        full_cache_bytes: full_cache_mb * 1024 * 1024,
     });
 
     let runtime = tokio::runtime::Runtime::new()?;

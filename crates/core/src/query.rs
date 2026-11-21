@@ -124,6 +124,13 @@ pub struct AssetSummary {
     /// Present files in the asset (RAW, sidecar… included).
     pub files: i64,
     pub groups: Vec<GroupRef>,
+    /// Sharpness of the preview: only comparable within a group (higher = sharper).
+    pub sharpness: Option<f32>,
+    /// The suggested best (sharpest) photo of a burst or similar group it belongs to.
+    pub suggested: bool,
+    /// Perceptual hash, for distances in the compare view.
+    #[serde(skip)]
+    pub phash: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -131,6 +138,8 @@ pub struct GroupRef {
     pub id: i64,
     pub kind: GroupKind,
     pub size: i64,
+    /// 0 = the suggested best (or the copy to keep, for duplicates).
+    pub rank: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -147,7 +156,7 @@ const SUMMARY_SELECT: &str =
         r.kind, f.rel_path, f.format, f.content_hash, d.state, d.picked, d.rating, a.motion_photo,
         a.ultra_hdr, a.duration_ms, f.error,
         (SELECT COUNT(*) FROM files f2 WHERE f2.asset_id = a.id AND f2.state = 'present'),
-        COALESCE(a.taken_at, 9223372036854775807)
+        COALESCE(a.taken_at, 9223372036854775807), a.phash, a.blur_score
      FROM assets a
      JOIN files f ON f.asset_id = a.id AND f.role = 'primary' AND f.state = 'present'
      JOIN roots r ON r.id = f.root_id
@@ -189,6 +198,9 @@ fn summary_row(r: &Row<'_>) -> rusqlite::Result<(AssetSummary, i64)> {
             error: r.get(17)?,
             files: r.get(18)?,
             groups: Vec::new(),
+            sharpness: r.get(21)?,
+            suggested: false,
+            phash: r.get::<_, Option<i64>>(20)?.map(|h| h as u64),
         },
         r.get(19)?,
     ))
@@ -240,20 +252,28 @@ pub fn list_assets(conn: &Connection, filter: &AssetFilter) -> Result<Page> {
 
 fn attach_groups(conn: &Connection, items: &mut [AssetSummary]) -> Result<()> {
     let mut stmt = conn.prepare(
-        "SELECT g.id, g.kind, (SELECT COUNT(*) FROM group_members m WHERE m.group_id = g.id)
+        "SELECT g.id, g.kind, (SELECT COUNT(*) FROM group_members m WHERE m.group_id = g.id), gm.rank
          FROM group_members gm JOIN groups g ON g.id = gm.group_id
          WHERE gm.asset_id = ?1 ORDER BY g.id",
     )?;
     for item in items {
         let rows = stmt.query_map([item.id.0], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get(2)?))
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get(2)?,
+                r.get(3)?,
+            ))
         })?;
         for row in rows {
-            let (id, kind, size) = row?;
+            let (id, kind, size, rank) = row?;
+            let kind: GroupKind = kind.parse()?;
+            item.suggested |= rank == 0 && kind != GroupKind::Duplicate;
             item.groups.push(GroupRef {
                 id,
-                kind: kind.parse()?,
+                kind,
                 size,
+                rank,
             });
         }
     }
@@ -364,35 +384,116 @@ pub fn primary_file(conn: &Connection, id: AssetId) -> Result<PrimaryOnDisk> {
 pub struct GroupInfo {
     pub id: i64,
     pub kind: GroupKind,
-    /// In rank order (suggested keeper first for duplicates, time order for bursts).
+    /// Members in capture-time order (for display).
     pub assets: Vec<AssetId>,
+    /// Rank 0: the sharpest photo (burst, similar) or the copy to keep (duplicate).
+    pub suggested: Option<AssetId>,
 }
 
 pub fn groups(conn: &Connection, kind: Option<GroupKind>) -> Result<Vec<GroupInfo>> {
-    let mut stmt = conn.prepare(
-        "SELECT g.id, g.kind, gm.asset_id FROM groups g JOIN group_members gm ON gm.group_id = g.id
-         WHERE ?1 IS NULL OR g.kind = ?1 ORDER BY g.id, gm.rank",
-    )?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT g.id, g.kind, gm.asset_id, gm.rank
+         FROM groups g
+         JOIN group_members gm ON gm.group_id = g.id
+         JOIN assets a ON a.id = gm.asset_id
+         WHERE ?1 IS NULL OR g.kind = ?1
+         ORDER BY g.id, {SORT_KEY}, a.id"
+    ))?;
     let rows = stmt.query_map([kind.map(GroupKind::as_str)], |r| {
         Ok((
             r.get::<_, i64>(0)?,
             r.get::<_, String>(1)?,
             AssetId(r.get(2)?),
+            r.get::<_, i64>(3)?,
         ))
     })?;
     let mut out: Vec<GroupInfo> = Vec::new();
     for row in rows {
-        let (id, kind, asset) = row?;
-        match out.last_mut() {
-            Some(g) if g.id == id => g.assets.push(asset),
-            _ => out.push(GroupInfo {
-                id,
-                kind: kind.parse()?,
-                assets: vec![asset],
-            }),
+        let (id, kind, asset, rank) = row?;
+        let group = match out.last_mut() {
+            Some(g) if g.id == id => g,
+            _ => {
+                out.push(GroupInfo {
+                    id,
+                    kind: kind.parse()?,
+                    assets: Vec::new(),
+                    suggested: None,
+                });
+                out.last_mut().expect("just pushed")
+            }
+        };
+        group.assets.push(asset);
+        if rank == 0 {
+            group.suggested = Some(asset);
         }
     }
     Ok(out)
+}
+
+/// A group with everything the compare view needs.
+#[derive(Debug, Clone, Serialize)]
+pub struct GroupDetail {
+    pub id: i64,
+    pub kind: GroupKind,
+    pub suggested: Option<AssetId>,
+    /// In capture-time order.
+    pub members: Vec<GroupMemberView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GroupMemberView {
+    #[serde(flatten)]
+    pub asset: AssetSummary,
+    pub rank: i64,
+    /// Perceptual-hash distance to the suggested photo (0–64), when both are analysed.
+    pub distance: Option<u32>,
+}
+
+pub fn group_detail(conn: &Connection, id: i64) -> Result<GroupDetail> {
+    let kind: Option<String> = conn
+        .query_row("SELECT kind FROM groups WHERE id = ?1", [id], |r| r.get(0))
+        .optional()?;
+    let kind: GroupKind = kind
+        .ok_or_else(|| Error::NotFound(format!("group {id}")))?
+        .parse()?;
+
+    let sql = format!(
+        "{SUMMARY_SELECT}
+         JOIN group_members gm ON gm.asset_id = a.id AND gm.group_id = ?1
+         ORDER BY {SORT_KEY}, a.id"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let mut assets: Vec<AssetSummary> = stmt
+        .query_map([id], summary_row)?
+        .map(|r| r.map(|(a, _)| a))
+        .collect::<rusqlite::Result<_>>()?;
+    attach_groups(conn, &mut assets)?;
+
+    let rank_in_group = |a: &AssetSummary| {
+        a.groups
+            .iter()
+            .find(|g| g.id == id)
+            .map_or(i64::MAX, |g| g.rank)
+    };
+    let suggested = assets.iter().find(|a| rank_in_group(a) == 0);
+    let suggested_hash = suggested.and_then(|a| a.phash);
+    let suggested = suggested.map(|a| a.id);
+    let members = assets
+        .into_iter()
+        .map(|asset| GroupMemberView {
+            rank: rank_in_group(&asset),
+            distance: suggested_hash
+                .zip(asset.phash)
+                .map(|(a, b)| (a ^ b).count_ones()),
+            asset,
+        })
+        .collect();
+    Ok(GroupDetail {
+        id,
+        kind,
+        suggested,
+        members,
+    })
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -640,7 +741,8 @@ mod tests {
             [GroupRef {
                 id: 1,
                 kind: GroupKind::Burst,
-                size: 2
+                size: 2,
+                rank: 0
             }]
         );
 
@@ -653,6 +755,19 @@ mod tests {
 
         let groups = groups(&conn, None).unwrap();
         assert_eq!(groups[0].assets, [a, b]);
+        assert_eq!(groups[0].suggested, Some(a));
+
+        let detail = group_detail(&conn, groups[0].id).unwrap();
+        assert_eq!(
+            detail
+                .members
+                .iter()
+                .map(|m| (m.asset.id, m.rank))
+                .collect::<Vec<_>>(),
+            [(a, 0), (b, 1)]
+        );
+        assert!(detail.members[0].asset.suggested);
+        assert!(matches!(group_detail(&conn, 999), Err(Error::NotFound(_))));
 
         let s = summary(&conn).unwrap();
         assert_eq!((s.undecided, s.keep, s.inbox, s.burst_groups), (1, 1, 2, 1));

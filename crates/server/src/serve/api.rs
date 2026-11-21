@@ -177,6 +177,117 @@ pub async fn original(
     Ok(response.map(Body::new))
 }
 
+/// Full-resolution pixels for zooming: the original for formats browsers can show, a
+/// cached full-size JPEG render for HEIC/AVIF/RAW. Videos have none.
+pub async fn full(
+    State(state): Shared,
+    Path(id): Path<i64>,
+    request: Request,
+) -> Result<Response, ApiError> {
+    let primary = with_db(&state, move |conn| query::primary_file(conn, AssetId(id))).await?;
+    match primary.format.as_str() {
+        "jpeg" | "png" | "webp" => {
+            let response = ServeFile::new(&primary.path)
+                .oneshot(request)
+                .await
+                .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            Ok(response.map(Body::new))
+        }
+        "mp4" | "mov" => Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "videos have no full-resolution still",
+        )),
+        _ => {
+            let hash = parse_hash(&primary.hash).ok_or_else(|| {
+                ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "bad hash in database")
+            })?;
+            let layout = state.layout.clone();
+            let limit = state.full_cache_bytes;
+            let bytes = tokio::task::spawn_blocking(move || {
+                full_render(&layout, &primary.path, &hash, limit)
+            })
+            .await
+            .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+            Ok((
+                [
+                    (header::CONTENT_TYPE, "image/jpeg"),
+                    (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+                ],
+                bytes,
+            )
+                .into_response())
+        }
+    }
+}
+
+/// The cached full-resolution JPEG, rendered on first use (atomic write), then the
+/// cache is pruned to `limit` bytes, least recently used first.
+fn full_render(
+    layout: &kerpic_core::layout::Layout,
+    original: &std::path::Path,
+    hash: &[u8; 32],
+    limit: u64,
+) -> Result<Vec<u8>, ApiError> {
+    use std::fs;
+    let internal =
+        |e: &dyn std::fmt::Display| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    let path = layout.full_path(hash);
+    if let Ok(bytes) = fs::read(&path) {
+        // Mark as recently used.
+        if let Ok(file) = fs::File::options().append(true).open(&path) {
+            let _ = file.set_modified(std::time::SystemTime::now());
+        }
+        return Ok(bytes);
+    }
+
+    let format = kerpic_media::Format::from_path(original)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "unsupported file type"))?;
+    let bytes = fs::read(original).map_err(|e| internal(&e))?;
+    let meta = kerpic_media::meta::read_metadata_with_bytes(original, format, Some(&bytes));
+    let jpeg = kerpic_media::render_full(&bytes, format, &meta).map_err(|e| internal(&e))?;
+
+    let dir = path.parent().expect("cache paths have a parent");
+    fs::create_dir_all(dir).map_err(|e| internal(&e))?;
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    fs::write(&tmp, &jpeg).map_err(|e| internal(&e))?;
+    fs::rename(&tmp, &path).map_err(|e| internal(&e))?;
+    prune_full_cache(&layout.cache().join("full"), limit, &path);
+    Ok(jpeg)
+}
+
+/// Delete the least recently used renders until the cache is under 90 % of `limit`.
+/// `keep` (the render just made) is never deleted.
+fn prune_full_cache(dir: &std::path::Path, limit: u64, keep: &std::path::Path) {
+    let mut files: Vec<(std::time::SystemTime, u64, std::path::PathBuf)> = Vec::new();
+    for shard in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        for entry in std::fs::read_dir(shard.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            if let Ok(meta) = entry.metadata()
+                && meta.is_file()
+            {
+                let modified = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+                files.push((modified, meta.len(), entry.path()));
+            }
+        }
+    }
+    let mut total: u64 = files.iter().map(|f| f.1).sum();
+    if total <= limit {
+        return;
+    }
+    files.sort();
+    for (_, size, path) in files {
+        if total <= limit / 10 * 9 {
+            break;
+        }
+        if path != keep && std::fs::remove_file(&path).is_ok() {
+            total -= size;
+        }
+    }
+}
+
 pub async fn thumb(State(state): Shared, Path(hash): Path<String>) -> Result<Response, ApiError> {
     cached(&state, &hash, false).await
 }
@@ -228,6 +339,15 @@ pub async fn groups(
     Query(p): Query<GroupParams>,
 ) -> ApiResult<Vec<query::GroupInfo>> {
     with_db(&state, move |conn| query::groups(conn, p.kind))
+        .await
+        .map(Json)
+}
+
+pub async fn group_detail(
+    State(state): Shared,
+    Path(id): Path<i64>,
+) -> ApiResult<query::GroupDetail> {
+    with_db(&state, move |conn| query::group_detail(conn, id))
         .await
         .map(Json)
 }

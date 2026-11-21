@@ -12,7 +12,7 @@ use kerpic_core::layout::Layout;
 use kerpic_core::model::{AssetId, ContentHash, FileId};
 use kerpic_core::rusqlite::Connection;
 use kerpic_core::store::{self, AssetMeta, PrimaryFile};
-use kerpic_media::{Format, Rendered, meta, read_and_hash, render};
+use kerpic_media::{Format, Rendered, analysis, meta, read_and_hash, render};
 use rayon::ThreadPool;
 use rayon::prelude::*;
 
@@ -21,10 +21,19 @@ use crate::{Progress, Result, ScanReport, time};
 const BATCH_SIZE: usize = 100;
 const BATCH_INTERVAL: Duration = Duration::from_secs(1);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JobKind {
+    /// Read metadata (and render if needed); marks the asset indexed.
+    Index,
+    /// Only rebuild the missing preview/thumbnail.
+    Render,
+    /// Only compute phash + sharpness, from the cached preview (backfill).
+    Analyze,
+}
+
 struct Job {
     primary: PrimaryFile,
-    /// Read metadata and mark the asset indexed (otherwise only the preview is rebuilt).
-    need_meta: bool,
+    kind: JobKind,
 }
 
 struct Outcome {
@@ -32,8 +41,17 @@ struct Outcome {
     file: FileId,
     path: PathBuf,
     meta: Option<AssetMeta>,
+    /// (phash, sharpness), when computed.
+    analysis: Option<(u64, f32)>,
     rendered: bool,
     error: Option<String>,
+}
+
+/// Carried between jobs with identical content, so only the first one does the work.
+#[derive(Default)]
+struct Shared {
+    decoded: Option<(u32, u32)>,
+    analysis: Option<(u64, f32)>,
 }
 
 pub(crate) fn run(
@@ -49,7 +67,7 @@ pub(crate) fn run(
         .into_iter()
         .map(|primary| Job {
             primary,
-            need_meta: true,
+            kind: JobKind::Index,
         })
         .collect();
     // Previews deleted from the cache (or never written). Files that failed before are not
@@ -64,7 +82,17 @@ pub(crate) fn run(
         {
             jobs.push(Job {
                 primary,
-                need_meta: false,
+                kind: JobKind::Render,
+            });
+        }
+    }
+    // Assets indexed before analysis existed (or whose analysis was reset).
+    let queued_assets: HashSet<AssetId> = jobs.iter().map(|j| j.primary.asset).collect();
+    for primary in store::missing_analysis(conn)? {
+        if !queued_assets.contains(&primary.asset) && cache_complete(layout, &primary.hash) {
+            jobs.push(Job {
+                primary,
+                kind: JobKind::Analyze,
             });
         }
     }
@@ -94,10 +122,10 @@ pub(crate) fn run(
                 by_hash
                     .par_iter()
                     .for_each_with(sender, |sender, same_content| {
-                        let mut decoded = None;
+                        let mut shared = Shared::default();
                         for job in same_content {
                             // The receiver only goes away if this thread's scope is unwinding.
-                            let _ = sender.send(process(layout, job, &mut decoded));
+                            let _ = sender.send(process(layout, job, &mut shared));
                         }
                     });
             });
@@ -142,7 +170,10 @@ fn write(conn: &mut Connection, batch: &[Outcome], report: &mut ScanReport) -> R
         if let Some(meta) = &outcome.meta {
             store::update_asset_metadata(&tx, outcome.asset, meta)?;
             report.indexed += 1;
+        } else if let Some((phash, sharpness)) = outcome.analysis {
+            store::set_analysis(&tx, outcome.asset, phash, sharpness)?;
         }
+        report.analyzed += usize::from(outcome.analysis.is_some());
         store::set_file_error(&tx, outcome.file, outcome.error.as_deref())?;
         report.rendered += usize::from(outcome.rendered);
         if let Some(error) = &outcome.error {
@@ -157,18 +188,31 @@ fn cache_complete(layout: &Layout, hash: &ContentHash) -> bool {
     layout.preview_path(hash).is_file() && layout.thumb_path(hash).is_file()
 }
 
-/// Runs on a worker thread: no database access here. `decoded` carries the decoded
-/// dimensions between jobs with identical content, so only the first one renders.
-fn process(layout: &Layout, job: &Job, decoded: &mut Option<(u32, u32)>) -> Outcome {
+/// Analysis of the cached preview (no need to decode the original).
+fn analyze_cached(layout: &Layout, hash: &ContentHash) -> Option<(u64, f32)> {
+    let jpeg = fs::read(layout.preview_path(hash)).ok()?;
+    analysis::analyze_jpeg(&jpeg).ok()
+}
+
+/// Runs on a worker thread: no database access here.
+fn process(layout: &Layout, job: &Job, shared: &mut Shared) -> Outcome {
     let p = &job.primary;
     let mut out = Outcome {
         asset: p.asset,
         file: p.file,
         path: p.path.clone(),
         meta: None,
+        analysis: None,
         rendered: false,
         error: None,
     };
+
+    if job.kind == JobKind::Analyze {
+        // A failure leaves the analysis empty; it is retried by the next scan.
+        out.analysis = shared.analysis.or_else(|| analyze_cached(layout, &p.hash));
+        shared.analysis = out.analysis;
+        return out;
+    }
 
     let Some(format) = Format::from_path(&p.path) else {
         out.error = Some("unsupported file type".into());
@@ -187,9 +231,10 @@ fn process(layout: &Layout, job: &Job, decoded: &mut Option<(u32, u32)>) -> Outc
     }
 
     let metadata = meta::read_metadata_with_bytes(&p.path, format, loaded.bytes.as_deref());
-    let mut dimensions = metadata.display_dimensions().or(*decoded);
+    let index = job.kind == JobKind::Index;
+    let mut dimensions = metadata.display_dimensions().or(shared.decoded);
     // Render when the cache lacks it, or when only decoding can tell the dimensions.
-    let need_render = !cache_complete(layout, &p.hash) || (job.need_meta && dimensions.is_none());
+    let need_render = !cache_complete(layout, &p.hash) || (index && dimensions.is_none());
     if need_render {
         let rendered = render(&p.path, loaded.bytes.as_deref(), format, &metadata)
             .map_err(|e| e.to_string())
@@ -198,13 +243,19 @@ fn process(layout: &Layout, job: &Job, decoded: &mut Option<(u32, u32)>) -> Outc
             Ok(r) => {
                 out.rendered = true;
                 dimensions = Some(r.decoded);
-                *decoded = Some(r.decoded);
+                shared.decoded = Some(r.decoded);
+                shared.analysis = Some((r.dhash, r.sharpness));
+                out.analysis = shared.analysis;
             }
             Err(e) => out.error = Some(e),
         }
     }
 
-    if job.need_meta {
+    if index {
+        if out.analysis.is_none() && out.error.is_none() {
+            out.analysis = shared.analysis.or_else(|| analyze_cached(layout, &p.hash));
+            shared.analysis = out.analysis;
+        }
         let file_name = p.path.file_name().unwrap_or_default().to_string_lossy();
         let taken = time::resolve(&metadata, &file_name, p.mtime_ns);
         out.meta = Some(AssetMeta {
@@ -218,6 +269,8 @@ fn process(layout: &Layout, job: &Job, decoded: &mut Option<(u32, u32)>) -> Outc
             duration_ms: metadata.duration_ms,
             motion_photo: metadata.motion_photo,
             ultra_hdr: metadata.ultra_hdr,
+            phash: out.analysis.map(|a| a.0),
+            sharpness: out.analysis.map(|a| a.1),
         });
     }
     out

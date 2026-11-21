@@ -135,7 +135,8 @@ pub fn update_file_content(
         params![id.0, size as i64, mtime_ns, &hash[..]],
     )?;
     conn.execute(
-        "UPDATE assets SET indexed_at = NULL WHERE id = (SELECT asset_id FROM files WHERE id = ?1)",
+        "UPDATE assets SET indexed_at = NULL, phash = NULL, blur_score = NULL
+         WHERE id = (SELECT asset_id FROM files WHERE id = ?1)",
         [id.0],
     )?;
     Ok(())
@@ -167,7 +168,10 @@ pub fn set_file_error(conn: &Connection, id: FileId, error: Option<&str>) -> Res
 
 /// Queue an asset for metadata + preview (re)generation.
 pub fn mark_asset_pending(conn: &Connection, id: AssetId) -> Result<()> {
-    conn.execute("UPDATE assets SET indexed_at = NULL WHERE id = ?1", [id.0])?;
+    conn.execute(
+        "UPDATE assets SET indexed_at = NULL, phash = NULL, blur_score = NULL WHERE id = ?1",
+        [id.0],
+    )?;
     Ok(())
 }
 
@@ -212,6 +216,18 @@ pub fn pending_assets(conn: &Connection) -> Result<Vec<PrimaryFile>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
+/// Indexed assets whose analysis (phash, sharpness) is missing, e.g. scanned before it
+/// existed. Files that failed to render are skipped.
+pub fn missing_analysis(conn: &Connection) -> Result<Vec<PrimaryFile>> {
+    let sql = format!(
+        "{PRIMARY_SELECT} WHERE a.phash IS NULL AND a.indexed_at IS NOT NULL AND f.error IS NULL ORDER BY a.id"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    Ok(stmt
+        .query_map([], primary_row)?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 /// Every asset's present primary file (used to find missing cache files).
 pub fn present_primaries(conn: &Connection) -> Result<Vec<PrimaryFile>> {
     let sql = format!("{PRIMARY_SELECT} ORDER BY a.id");
@@ -236,6 +252,10 @@ pub struct AssetMeta {
     pub duration_ms: Option<u64>,
     pub motion_photo: bool,
     pub ultra_hdr: bool,
+    /// Perceptual hash of the preview. `None` keeps what is stored.
+    pub phash: Option<u64>,
+    /// Sharpness of the preview (`assets.blur_score`). `None` keeps what is stored.
+    pub sharpness: Option<f32>,
 }
 
 /// Store metadata and mark the asset as indexed.
@@ -243,7 +263,8 @@ pub fn update_asset_metadata(conn: &Connection, id: AssetId, m: &AssetMeta) -> R
     conn.execute(
         "UPDATE assets SET taken_at = ?2, tz_offset_min = ?3, taken_at_source = ?4, width = ?5,
              height = ?6, camera = ?7, lat = ?8, lon = ?9, duration_ms = ?10, motion_photo = ?11,
-             ultra_hdr = ?12, indexed_at = ?13
+             ultra_hdr = ?12, indexed_at = ?13,
+             phash = COALESCE(?14, phash), blur_score = COALESCE(?15, blur_score)
          WHERE id = ?1",
         params![
             id.0,
@@ -259,7 +280,18 @@ pub fn update_asset_metadata(conn: &Connection, id: AssetId, m: &AssetMeta) -> R
             m.motion_photo,
             m.ultra_hdr,
             now_ms(),
+            m.phash.map(|h| h as i64),
+            m.sharpness,
         ],
+    )?;
+    Ok(())
+}
+
+/// Store the perceptual hash and sharpness of an asset (backfill).
+pub fn set_analysis(conn: &Connection, id: AssetId, phash: u64, sharpness: f32) -> Result<()> {
+    conn.execute(
+        "UPDATE assets SET phash = ?2, blur_score = ?3 WHERE id = ?1",
+        params![id.0, phash as i64, sharpness],
     )?;
     Ok(())
 }
@@ -366,11 +398,14 @@ pub struct GroupCandidate {
     pub taken_at_ms: Option<i64>,
     pub taken_at_source: Option<TimeSource>,
     pub camera: Option<String>,
+    pub phash: Option<u64>,
+    pub sharpness: Option<f32>,
 }
 
 pub fn group_candidates(conn: &Connection) -> Result<Vec<GroupCandidate>> {
     let mut stmt = conn.prepare(
-        "SELECT a.id, f.content_hash, r.kind, f.rel_path, f.format, a.taken_at, a.taken_at_source, a.camera
+        "SELECT a.id, f.content_hash, r.kind, f.rel_path, f.format, a.taken_at, a.taken_at_source, a.camera,
+                a.phash, a.blur_score
          FROM assets a
          JOIN files f ON f.asset_id = a.id AND f.role = 'primary' AND f.state = 'present'
          JOIN roots r ON r.id = f.root_id AND r.kind != 'trash'
@@ -386,10 +421,23 @@ pub fn group_candidates(conn: &Connection) -> Result<Vec<GroupCandidate>> {
             r.get::<_, Option<i64>>(5)?,
             r.get::<_, Option<String>>(6)?,
             r.get::<_, Option<String>>(7)?,
+            r.get::<_, Option<i64>>(8)?,
+            r.get::<_, Option<f32>>(9)?,
         ))
     })?;
     rows.map(|row| {
-        let (asset, hash, root_kind, rel_path, format, taken_at_ms, source, camera) = row?;
+        let (
+            asset,
+            hash,
+            root_kind,
+            rel_path,
+            format,
+            taken_at_ms,
+            source,
+            camera,
+            phash,
+            sharpness,
+        ) = row?;
         Ok(GroupCandidate {
             asset,
             hash,
@@ -399,6 +447,8 @@ pub fn group_candidates(conn: &Connection) -> Result<Vec<GroupCandidate>> {
             taken_at_ms,
             taken_at_source: source.map(|s| s.parse()).transpose()?,
             camera,
+            phash: phash.map(|h| h as u64),
+            sharpness,
         })
     })
     .collect()

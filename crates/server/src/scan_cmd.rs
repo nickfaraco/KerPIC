@@ -57,19 +57,22 @@ fn print_report(r: &ScanReport) {
         r.unchanged, r.new, r.changed, r.moved, r.missing, r.reappeared
     );
     println!(
-        "  assets created {} · metadata read {} · previews rendered {} · errors {}",
+        "  assets created {} · metadata read {} · previews rendered {} · analysed {} · errors {}",
         r.assets_created,
         r.indexed,
         r.rendered,
+        r.analyzed,
         r.errors.len()
     );
     let g = &r.groups;
     println!(
-        "  duplicates {} ({}) · bursts {} ({}) — see `kerpic groups`",
+        "  duplicates {} ({}) · bursts {} ({}) · similar {} ({}) — see `kerpic groups`",
         g.duplicate_groups,
         count(g.duplicate_extra_copies, "extra copy", "extra copies"),
         g.burst_groups,
         count(g.burst_assets, "photo", "photos"),
+        g.similar_groups,
+        count(g.similar_assets, "photo", "photos"),
     );
     for (path, message) in &r.errors {
         println!("    {}: {message}", path.display());

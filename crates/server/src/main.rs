@@ -71,6 +71,9 @@ enum Command {
         /// Address to listen on. Use 0.0.0.0:7777 to allow other devices (no login yet!).
         #[arg(long, default_value = "127.0.0.1:7777")]
         addr: String,
+        /// Disk budget for full-resolution zoom renders of HEIC/RAW photos, in MB.
+        #[arg(long, default_value_t = 2048)]
+        full_cache_mb: u64,
     },
 }
 
@@ -110,9 +113,12 @@ fn main() -> Result<()> {
             require_home(&cli.home)?;
             apply_cmd::run(&layout, dry_run, undo_last, yes)?;
         }
-        Command::Serve { addr } => {
+        Command::Serve {
+            addr,
+            full_cache_mb,
+        } => {
             require_home(&cli.home)?;
-            serve::run(layout, &addr)?;
+            serve::run(layout, &addr, full_cache_mb)?;
         }
     }
     Ok(())

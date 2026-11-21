@@ -60,6 +60,7 @@ fn home(names: &[&str], copies: &[(&str, &str)]) -> Home {
         layout,
         db: Mutex::new(conn),
         jobs: tokio::sync::Mutex::new(()),
+        full_cache_bytes: 64 * 1024 * 1024,
     });
     Home {
         dir,
@@ -390,4 +391,31 @@ async fn unknown_api_paths_are_json_404_and_other_paths_get_the_ui() {
     let ui = get(&h, "/some/client/route").await;
     assert_eq!(ui.status, StatusCode::OK);
     assert!(ui.header(header::CONTENT_TYPE).starts_with("text/html"));
+}
+
+#[tokio::test]
+async fn full_resolution_and_group_detail() {
+    let h = home(&["inbox/a.jpg"], &[("inbox/a.jpg", "library/2026/a.jpg")]);
+    let asset = &get(&h, "/api/assets").await.json()["items"][0];
+
+    let full = get(&h, &format!("/api/assets/{}/full", asset["id"])).await;
+    assert_eq!(full.status, StatusCode::OK);
+    assert_eq!(full.body, fs::read(h.dir.join("inbox/a.jpg")).unwrap());
+    assert_eq!(
+        get(&h, "/api/assets/999/full").await.status,
+        StatusCode::NOT_FOUND
+    );
+
+    let group_id = get(&h, "/api/groups?kind=duplicate").await.json()[0]["id"].clone();
+    let detail = get(&h, &format!("/api/groups/{group_id}")).await.json();
+    assert_eq!(detail["kind"], "duplicate");
+    let members = detail["members"].as_array().unwrap();
+    assert_eq!(members.len(), 2);
+    assert_eq!(members[0]["distance"], 0, "identical copies");
+    assert!(members[0]["sharpness"].as_f64().unwrap() > 0.0);
+    assert!(members.iter().any(|m| m["rank"] == 0));
+    assert_eq!(
+        get(&h, "/api/groups/999").await.status,
+        StatusCode::NOT_FOUND
+    );
 }

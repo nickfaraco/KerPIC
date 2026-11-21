@@ -13,6 +13,7 @@ use crate::probe_cmd::size;
 pub enum KindArg {
     Duplicate,
     Burst,
+    Similar,
 }
 
 impl From<KindArg> for GroupKind {
@@ -20,6 +21,7 @@ impl From<KindArg> for GroupKind {
         match kind {
             KindArg::Duplicate => GroupKind::Duplicate,
             KindArg::Burst => GroupKind::Burst,
+            KindArg::Similar => GroupKind::Similar,
         }
     }
 }
@@ -34,7 +36,7 @@ pub fn run(layout: &Layout, kind: Option<KindArg>, limit: usize, rebuild: bool) 
 
     let kinds = match kind {
         Some(kind) => vec![kind.into()],
-        None => vec![GroupKind::Duplicate, GroupKind::Burst],
+        None => vec![GroupKind::Duplicate, GroupKind::Burst, GroupKind::Similar],
     };
     for (i, kind) in kinds.into_iter().enumerate() {
         if i > 0 {
@@ -43,8 +45,8 @@ pub fn run(layout: &Layout, kind: Option<KindArg>, limit: usize, rebuild: bool) 
         let groups = store::list_groups(&conn, Some(kind))?;
         match kind {
             GroupKind::Duplicate => print_duplicates(&groups, limit),
-            GroupKind::Burst => print_bursts(&groups, limit),
-            GroupKind::Similar => {}
+            GroupKind::Burst => print_timed("Bursts", &groups, limit),
+            GroupKind::Similar => print_timed("Similar", &groups, limit),
         }
     }
     Ok(())
@@ -85,20 +87,24 @@ fn print_duplicates(groups: &[GroupListing], limit: usize) {
     more(groups.len(), limit);
 }
 
-fn print_bursts(groups: &[GroupListing], limit: usize) {
+/// Bursts and similar groups: members in time order, ★ on the suggested (sharpest) one.
+fn print_timed(title: &str, groups: &[GroupListing], limit: usize) {
     if groups.is_empty() {
-        println!("Bursts — none");
+        println!("{title} — none");
         return;
     }
     let photos: usize = groups.iter().map(|g| g.members.len()).sum();
     println!(
-        "Bursts — {}, {}",
+        "{title} — {}, {}",
         count(groups.len(), "group", "groups"),
         count(photos, "photo", "photos")
     );
     for group in groups.iter().take(limit) {
-        let first = &group.members[0];
-        let last = &group.members[group.members.len() - 1];
+        // Members are stored in rank order: the first is the suggested best.
+        let best = group.members[0].asset;
+        let mut members: Vec<&GroupMember> = group.members.iter().collect();
+        members.sort_by_key(|m| (m.taken_at_ms.unwrap_or(i64::MAX), m.asset));
+        let (first, last) = (members[0], members[members.len() - 1]);
         let span = match (first.taken_at_ms, last.taken_at_ms) {
             (Some(a), Some(b)) => format!(" ({:.1} s)", (b - a) as f64 / 1000.0),
             _ => String::new(),
@@ -111,10 +117,15 @@ fn print_bursts(groups: &[GroupListing], limit: usize) {
             "  {} → {}{span} · {} shots{camera}",
             local_time(first, "%Y-%m-%d %H:%M:%S"),
             local_time(last, "%H:%M:%S"),
-            group.members.len()
+            members.len()
         );
-        for member in &group.members {
-            println!("      {}", location(member));
+        for member in members {
+            // ★ = suggested best (sharpest).
+            println!(
+                "    {} {}",
+                if member.asset == best { "★" } else { " " },
+                location(member)
+            );
         }
     }
     more(groups.len(), limit);

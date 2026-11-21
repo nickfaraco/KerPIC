@@ -32,11 +32,13 @@ cargo run --release -- --home ~/Photos scan      # re-run any time; only changes
 
 `--jobs N` limits worker threads (default: one per CPU). `KERPIC_HOME` can replace `--home`.
 
-Each scan also rebuilds duplicate and burst groups. To look at them:
+Each scan also rebuilds duplicate, burst and similar groups, and ranks each burst/similar
+group by sharpness (★ = suggested best). To look at them:
 
 ```bash
 cargo run --release -- --home ~/Photos groups                    # both kinds, 20 groups each
 cargo run --release -- --home ~/Photos groups --kind burst --limit 50
+cargo run --release -- --home ~/Photos groups --kind similar           # same scene, minutes apart
 ```
 
 ### Using the web UI

@@ -359,7 +359,10 @@ fn identical_copies_form_a_duplicate_group_with_the_library_copy_first() {
     );
     assert_eq!(r.rendered, 2, "identical content is rendered once");
 
-    let groups = kerpic_core::store::list_groups(&h.conn, None).unwrap();
+    // (The two generated pictures also look alike, so a "similar" group exists too.)
+    let groups =
+        kerpic_core::store::list_groups(&h.conn, Some(kerpic_core::model::GroupKind::Duplicate))
+            .unwrap();
     assert_eq!(groups.len(), 1);
     let paths: Vec<&str> = groups[0]
         .members
@@ -372,4 +375,62 @@ fn identical_copies_form_a_duplicate_group_with_the_library_copy_first() {
     fs::remove_file(h.path("inbox/IMG_1.jpg")).unwrap();
     let r = h.scan();
     assert_eq!(r.groups.duplicate_groups, 0);
+}
+
+/// A detailed scene (stripes over a gradient), optionally blurred.
+fn scene(h: &Home, rel: &str, blur: f32) {
+    let path = h.path(rel);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let img = RgbImage::from_fn(320, 240, |x, y| {
+        let stripe = if ((x + y) / 5) % 2 == 0 { 90 } else { 0 };
+        Rgb([(x / 2 + stripe) as u8, (y / 2) as u8, stripe as u8])
+    });
+    let img = if blur > 0.0 {
+        image::imageops::blur(&img, blur)
+    } else {
+        img
+    };
+    img.save(&path).unwrap();
+}
+
+#[test]
+fn bursts_suggest_the_sharpest_shot() {
+    let mut h = Home::new("sharpest");
+    scene(&h, "inbox/IMG_20261102_120000.jpg", 2.5); // blurred, first in time
+    scene(&h, "inbox/IMG_20261102_120001.jpg", 0.0); // sharp
+
+    let r = h.scan();
+    no_errors(&r);
+    assert_eq!((r.groups.burst_groups, r.analyzed), (1, 2));
+    let sharp = h.asset_of("IMG_20261102_120001.jpg");
+    let groups = kerpic_core::query::groups(&h.conn, None).unwrap();
+    assert_eq!(groups[0].suggested.map(|a| a.0), Some(sharp));
+    assert_eq!(groups[0].assets.len(), 2);
+    assert_eq!(
+        groups[0].assets[0].0,
+        h.asset_of("IMG_20261102_120000.jpg"),
+        "listed in time order"
+    );
+}
+
+#[test]
+fn missing_analysis_is_backfilled_from_cached_previews() {
+    let mut h = Home::new("backfill");
+    h.jpeg("inbox/a.jpg", 1);
+    h.jpeg("inbox/b.jpg", 2);
+    h.scan();
+    h.conn
+        .execute("UPDATE assets SET phash = NULL, blur_score = NULL", [])
+        .unwrap();
+
+    let r = h.scan();
+    no_errors(&r);
+    assert_eq!((r.analyzed, r.rendered, r.indexed), (2, 0, 0));
+    assert_eq!(
+        h.int("SELECT COUNT(*) FROM assets WHERE phash IS NOT NULL AND blur_score > 0"),
+        2
+    );
+
+    let r = h.scan();
+    assert_eq!(r.analyzed, 0, "nothing left to backfill");
 }

@@ -8,6 +8,7 @@
 
 use std::path::PathBuf;
 
+pub mod analysis;
 pub mod decode;
 pub mod hash;
 pub mod meta;
@@ -19,7 +20,7 @@ pub use decode::{Decoded, PreviewSource};
 pub use hash::Hash;
 pub use meta::{CaptureTime, Metadata};
 pub use probe::{PreviewInfo, Probe, Timings, probe};
-pub use render::{Loaded, Rendered, read_and_hash, render};
+pub use render::{Loaded, Rendered, read_and_hash, render, render_full};
 
 /// File formats kerpic understands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

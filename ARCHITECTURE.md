@@ -192,8 +192,15 @@ exists exactly once, where its row says, and that each asset ends where its deci
 - Thumbnails (~320 px) and previews (~2048 px) are generated once, in parallel (`rayon`),
   stored as JPEG in `cache/`, and keyed by content hash (a moved file keeps its cache).
 - The original file is served only for 1:1 zoom.
-- Also computed per asset at index time: 64-bit perceptual hash (`image_hasher`) and a
-  blur score (variance of the Laplacian on the preview).
+- Also computed per asset from the 2048 px preview (`kerpic_media::analysis`): a 64-bit
+  difference hash (`phash`: 9×8 grayscale, brightness falling left→right) and a sharpness
+  score (`blur_score`: variance of the Laplacian at a 1024 px long edge, higher = sharper,
+  only meaningful within a group). Assets indexed earlier are backfilled from their cached
+  preview (~20 ms each), and changed content resets both.
+- Full-resolution zoom: `/api/assets/{id}/full` serves JPEG/PNG/WebP originals directly and
+  renders HEIC/AVIF/RAW to a full-size JPEG (q 90) on first request (~1 s for 36 MP). The
+  renders go to `cache/full/`, which is pruned least-recently-used to `serve --full-cache-mb`
+  (default 2048).
 
 ## 9. Grouping
 
@@ -206,16 +213,22 @@ From cheapest to most expensive:
    take part: `metadata`, or a file-name time with a time of day (not date-only names, not
    mtimes, since copying a folder gives every file almost the same mtime). Each duplicate
    group takes part once, through its rank-0 copy.
-3. **Similar** — perceptual-hash Hamming distance ≤ threshold, only compared within a time
-   window (e.g. ±10 min), which avoids comparing every pair of photos in the library.
+3. **Similar** — same scene, not necessarily a burst: per camera, photos taken ≤ 10 min
+   apart whose perceptual hashes differ by ≤ 10 of 64 bits, chained transitively
+   (union-find). Any capture-time source counts here (the pictures must match anyway).
+   Comparing only within the time window avoids comparing every pair in the library.
+   Clusters that are exactly one burst are dropped as redundant; duplicate extra copies
+   and videos never take part.
 4. *(later)* CLIP embeddings for semantic similarity, as an optional background job.
 
-Duplicate and burst groups are derived data: `kerpic_core::grouping::rebuild` recomputes
-them from scratch at the end of every scan (decisions live on assets, so nothing is lost;
-group ids are not stable). `kerpic groups` prints them.
+All groups are derived data: `kerpic_core::grouping::rebuild` recomputes them from scratch
+at the end of every scan (decisions live on assets, so nothing is lost; group ids are not
+stable). `kerpic groups [--kind duplicate|burst|similar]` prints them.
 
-Within a burst, members are in time order for now; Phase 3 ranks them by a suggested-best
-score (sharpness first).
+**Ranking:** in burst and similar groups, rank 0, the **suggested best**, is the sharpest
+photo (highest `blur_score`). Photos without a score rank last; ties go by time. The API
+lists members in time order and marks the suggested one (`suggested`). For duplicates,
+rank 0 is the copy to keep (library first, then the shortest path).
 
 ## 10. UI (Svelte)
 
@@ -274,7 +287,9 @@ runs on blocking threads; JSON is gzip-compressed). Errors are `{"error": "…"}
 | GET | `/api/assets/{id}` | the summary plus GPS and `file_list` |
 | GET | `/api/assets/{id}/original` | the primary file (JPEG/PNG/WebP/MP4/MOV, with range requests), otherwise a 307 to its preview |
 | GET | `/api/thumb/{hash}`, `/api/preview/{hash}` | cache JPEGs, `Cache-Control: immutable` |
-| GET | `/api/groups?kind=` | `[{id, kind, assets}]`, members in rank order |
+| GET | `/api/assets/{id}/full` | full resolution for zooming: original JPEG/PNG/WebP, or a cached full-size JPEG render of HEIC/AVIF/RAW (404 for videos) |
+| GET | `/api/groups?kind=` | `[{id, kind, assets, suggested}]`, members in time order |
+| GET | `/api/groups/{id}` | the group with full member summaries plus `rank`, `distance` (phash bits to the suggested photo) and `sharpness` |
 | POST | `/api/decisions` | `{changes: [{asset, state?, picked?, rating? (0 clears)}]}` → `{batch, decisions}` |
 | POST | `/api/groups/{id}/pick` | `{asset}` → `{batch, decisions}` (keep + pick it, reject the others) |
 | POST | `/api/undo`, `/api/redo` | `{batch, decisions}` (`batch: null` when there is nothing to do) |
@@ -333,7 +348,8 @@ Planned crates: `axum`, `tokio`, `tower-http`, `rusqlite` (bundled), `rusqlite_m
 
 ### Phase 3 — comparison
 - [ ] Stacks, pick-best, 2-up/4-up synchronized zoom, eliminate mode.
-- [ ] Perceptual-hash "similar" groups, blur score ranking.
+- [x] Perceptual hash + sharpness at scan time (with backfill), "similar" groups, sharpest-first
+      ranking, full-resolution zoom renders for HEIC/RAW.
 - [ ] Touch gestures, PWA manifest + service worker, preview prefetching.
 
 ### Phase 4 — organizing & import
