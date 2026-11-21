@@ -1,6 +1,9 @@
 <script lang="ts">
   import { store } from '../lib/state.svelte';
-  import { api, originalUrl, previewUrl, thumbUrl, type AssetDetail } from '../lib/api';
+  import { api, fullUrl, originalUrl, previewUrl, thumbUrl, type AssetDetail } from '../lib/api';
+  import { imageSize } from '../lib/state.svelte';
+  import { gestures, type GestureHandlers } from '../lib/gestures';
+  import { layout, needsFullResolution, pan, toggleActualSize, zoomAt } from '../lib/zoom';
   import { bytes, isVideo, plural, takenAt, timeSourceNote } from '../lib/format';
 
   const a = $derived(store.current!);
@@ -23,19 +26,85 @@
       .catch(() => {});
   });
 
+  // ---- zoom & gestures ----
+  const view = () => ({ pane: store.loupePane, image: imageSize(a) });
+  let fling = $state<'up' | 'down' | null>(null);
+
+  /** Swipe up = reject, down = keep: the photo flies off, then the next one comes in. */
+  function flingDecide(direction: 'up' | 'down') {
+    if (fling) return;
+    fling = direction;
+    setTimeout(() => {
+      fling = null;
+      store.setState(direction === 'up' ? 'reject' : 'keep');
+    }, 170);
+  }
+
+  const handlers: GestureHandlers = {
+    zoomed: () => store.loupeZoom.scale > 1,
+    swipe: (direction) => {
+      if (direction === 'left') store.move(1);
+      else if (direction === 'right') store.move(-1);
+      else flingDecide(direction);
+    },
+    doubleTap: (x, y) => {
+      const { pane, image } = view();
+      store.loupeZoom = toggleActualSize(store.loupeZoom, pane, image, { x, y });
+    },
+    pinch: (factor, x, y) => {
+      const { pane, image } = view();
+      store.loupeZoom = zoomAt(store.loupeZoom, factor, { x, y }, pane, image);
+    },
+    pan: (dx, dy) => {
+      const { pane, image } = view();
+      store.loupeZoom = pan(store.loupeZoom, dx, dy, pane, image);
+    },
+  };
+
+  function onWheel(e: WheelEvent) {
+    if (isVideo(a)) return;
+    e.preventDefault();
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const { pane, image } = view();
+    store.loupeZoom = zoomAt(store.loupeZoom, Math.exp(-e.deltaY * 0.0025), { x: e.clientX - r.left, y: e.clientY - r.top }, pane, image);
+  }
+
+  function onDoubleClick(e: MouseEvent) {
+    if (isVideo(a)) return;
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    handlers.doubleTap?.(e.clientX - r.left, e.clientY - r.top);
+  }
+
   const position = $derived(`${store.index + 1} / ${store.assets.length}${store.next ? '+' : ''}`);
   const note = $derived(timeSourceNote(a));
 </script>
 
 <div class="loupe" role="dialog" aria-label="Photo {a.path}">
-  <div class="stage">
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="stage"
+    class:zoomed={store.loupeZoom.scale > 1}
+    class:fling-up={fling === 'up'}
+    class:fling-down={fling === 'down'}
+    bind:clientWidth={store.loupePane.width}
+    bind:clientHeight={store.loupePane.height}
+    onwheel={onWheel}
+    ondblclick={onDoubleClick}
+    use:gestures={handlers}
+  >
     {#key a.id}
       {#if isVideo(a)}
         <!-- svelte-ignore a11y_media_has_caption -->
         <video src={originalUrl(a)} poster={previewUrl(a)} controls preload="none"></video>
       {:else}
-        {#if !loaded}<img class="placeholder" src={thumbUrl(a)} alt="" />{/if}
-        <img class="preview" src={previewUrl(a)} alt={a.path} onload={() => (loaded = true)} />
+        {@const box = layout(store.loupeZoom, store.loupePane, imageSize(a))}
+        {@const style = `left:${box.left}px;top:${box.top}px;width:${box.width}px;height:${box.height}px`}
+        {#if !loaded}<img class="placeholder" src={thumbUrl(a)} alt="" {style} draggable="false" />{/if}
+        <img class="preview" src={previewUrl(a)} alt={a.path} {style} draggable="false" onload={() => (loaded = true)} />
+        {#if needsFullResolution(store.loupeZoom, store.loupePane, imageSize(a))}
+          <!-- Full resolution on top of the preview: no blank flash while it loads. -->
+          <img class="full" src={fullUrl(a)} alt="" {style} draggable="false" />
+        {/if}
       {/if}
     {/key}
     {#if a.state !== 'undecided'}
@@ -137,14 +206,37 @@
     position: relative;
     min-width: 0;
     min-height: 0;
-    display: grid;
+    overflow: hidden;
+    /* Gestures are ours here; the page itself still scrolls elsewhere. */
+    touch-action: none;
+    cursor: zoom-in;
   }
-  .stage > img,
+  .stage.zoomed {
+    cursor: grab;
+  }
+  .stage > img {
+    position: absolute;
+    max-width: none;
+    user-select: none;
+    -webkit-user-drag: none;
+    transition:
+      transform 0.17s ease-in,
+      opacity 0.17s ease-in;
+  }
   .stage > video {
-    grid-area: 1 / 1;
+    position: absolute;
+    inset: 0;
     width: 100%;
     height: 100%;
     object-fit: contain;
+  }
+  .stage.fling-up > img {
+    transform: translateY(-40%);
+    opacity: 0;
+  }
+  .stage.fling-down > img {
+    transform: translateY(40%);
+    opacity: 0;
   }
   .placeholder {
     filter: blur(8px);

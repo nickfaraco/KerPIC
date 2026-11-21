@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { store } from '../lib/state.svelte';
+  import { imageSize, store } from '../lib/state.svelte';
+  import { gestures, type GestureHandlers } from '../lib/gestures';
   import { fullUrl, previewUrl, thumbUrl, type GroupMember } from '../lib/api';
-  import { FIT, layout, needsFullResolution, pan, toggleActualSize, zoomAt, type Size } from '../lib/zoom';
+  import { FIT, layout, needsFullResolution, pan, toggleActualSize, zoomAt } from '../lib/zoom';
   import { plural } from '../lib/format';
 
   const c = $derived(store.compare!);
@@ -17,7 +18,6 @@
 
   const pane = $derived(c.pane);
 
-  const imageSize = (m: GroupMember): Size => ({ width: m.width ?? 2048, height: m.height ?? 2048 });
 
   const best = $derived(Math.max(0, ...members.map((m) => m.sharpness ?? 0)));
   const t0 = $derived(Math.min(...members.map((m) => m.taken_at ?? Infinity)));
@@ -41,22 +41,21 @@
     c.zoom = zoomAt(c.zoom, factor, { x: e.clientX - rect.left, y: e.clientY - rect.top }, pane, imageSize(m));
   }
 
-  let drag: { x: number; y: number; m: GroupMember } | null = null;
-  function onPointerDown(e: PointerEvent, m: GroupMember, index: number) {
-    c.focus = index;
-    if (c.zoom.scale <= 1) return;
-    drag = { x: e.clientX, y: e.clientY, m };
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  /** Gestures on a pane: pinch/pan move every pane; swipes move through the group. */
+  function paneGestures(m: GroupMember, index: number): GestureHandlers {
+    return {
+      zoomed: () => c.zoom.scale > 1,
+      tap: () => (c.focus = index),
+      swipe: (direction) => {
+        if (direction === 'left') store.compareMove(1);
+        else if (direction === 'right') store.compareMove(-1);
+      },
+      doubleTap: (x, y) => (c.zoom = toggleActualSize(c.zoom, pane, imageSize(m), { x, y })),
+      pinch: (factor, x, y) => (c.zoom = zoomAt(c.zoom, factor, { x, y }, pane, imageSize(m))),
+      pan: (dx, dy) => (c.zoom = pan(c.zoom, dx, dy, pane, imageSize(m))),
+    };
   }
-  function onPointerMove(e: PointerEvent) {
-    if (!drag) return;
-    c.zoom = pan(c.zoom, e.clientX - drag.x, e.clientY - drag.y, pane, imageSize(drag.m));
-    drag.x = e.clientX;
-    drag.y = e.clientY;
-  }
-  function onPointerUp() {
-    drag = null;
-  }
+
   function onDoubleClick(e: MouseEvent, m: GroupMember) {
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
     c.zoom = toggleActualSize(c.zoom, pane, imageSize(m), { x: e.clientX - rect.left, y: e.clientY - rect.top });
@@ -79,7 +78,7 @@
     <button class="btn" class:on={c.eliminate} onclick={() => (c.eliminate = !c.eliminate)} title="Eliminate until one is left (E)">
       Eliminate
     </button>
-    <button class="btn" onclick={() => store.compareZoom('toggle')} title="Fit / 100 % (Z or Space)">
+    <button class="btn" onclick={() => store.zoomKey('toggle')} title="Fit / 100 % (Z or Space)">
       {c.zoom.scale > 1.01 ? 'Fit' : '100 %'}
     </button>
   </header>
@@ -97,22 +96,16 @@
         bind:clientWidth={c.pane.width}
         bind:clientHeight={c.pane.height}
         onwheel={(e) => onWheel(e, m)}
-        onpointerdown={(e) => onPointerDown(e, m, index)}
-        onpointermove={onPointerMove}
-        onpointerup={onPointerUp}
-        onpointercancel={onPointerUp}
         ondblclick={(e) => onDoubleClick(e, m)}
+        use:gestures={paneGestures(m, index)}
       >
         {#key m.id}
-          <img
-            src={sharp ? fullUrl(m) : previewUrl(m)}
-            alt={m.path}
-            draggable="false"
-            style:left="{box.left}px"
-            style:top="{box.top}px"
-            style:width="{box.width}px"
-            style:height="{box.height}px"
-          />
+          {@const style = `left:${box.left}px;top:${box.top}px;width:${box.width}px;height:${box.height}px`}
+          <img src={previewUrl(m)} alt={m.path} draggable="false" {style} />
+          {#if sharp}
+            <!-- Full resolution on top of the preview: no blank flash while it loads. -->
+            <img src={fullUrl(m)} alt="" draggable="false" {style} />
+          {/if}
         {/key}
         <div class="labels">
           {#if m.state !== 'undecided'}

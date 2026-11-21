@@ -30,9 +30,9 @@ export const bindings: Binding[] = [
   // Compare
   { keys: ['arrowright', 'l'], label: 'Next in the group', views: ['compare'], run: () => store.compareMove(1) },
   { keys: ['arrowleft', 'h'], label: 'Previous in the group', views: ['compare'], run: () => store.compareMove(-1) },
-  { keys: ['z', ' '], label: 'Zoom: fit ↔ 100 %', views: ['compare'], run: () => store.compareZoom('toggle') },
-  { keys: ['+', '='], label: 'Zoom in', views: ['compare'], run: () => store.compareZoom('in') },
-  { keys: ['-'], label: 'Zoom out', views: ['compare'], run: () => store.compareZoom('out') },
+  { keys: ['z', ' '], label: 'Zoom: fit ↔ 100 %', views: ['loupe', 'compare'], run: () => store.zoomKey('toggle') },
+  { keys: ['+', '='], label: 'Zoom in', views: ['loupe', 'compare'], run: () => store.zoomKey('in') },
+  { keys: ['-'], label: 'Zoom out', views: ['loupe', 'compare'], run: () => store.zoomKey('out') },
   {
     keys: ['c'],
     label: '2 or 4 side by side',

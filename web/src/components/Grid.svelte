@@ -1,37 +1,62 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { store } from '../lib/state.svelte';
   import { setGridColumns } from '../lib/keys';
   import { thumbUrl } from '../lib/api';
   import { isVideo, takenAt } from '../lib/format';
+  import { gridGeometry, visibleRows } from '../lib/virtual';
 
-  let grid = $state<HTMLElement>();
+  // ---- virtual scrolling: only the rows on screen (plus a margin) are in the DOM ----
+  let container = $state<HTMLElement>();
   let sentinel = $state<HTMLElement>();
+  let width = $state(0);
+  let scrollY = $state(0);
+  let innerHeight = $state(800);
+  let innerWidth = $state(1024);
+  /** Document offset of the grid's top edge. */
+  let top = $state(0);
 
-  // Columns follow the window width; the keymap needs them for ↑/↓.
+  const geometry = $derived(gridGeometry(width, innerWidth <= 640));
+  const rows = $derived(Math.ceil(store.tiles.length / geometry.columns));
+  const range = $derived(visibleRows(scrollY - top, innerHeight, geometry.rowHeight, rows));
+  const first = $derived(range.first * geometry.columns);
+  const visible = $derived(store.tiles.slice(first, range.last * geometry.columns));
+
+  $effect(() => setGridColumns(geometry.columns));
+
+  // The grid's offset changes with the header height and the empty-state message.
   $effect(() => {
-    if (!grid) return;
-    const el = grid;
-    const update = () => setGridColumns(getComputedStyle(el).gridTemplateColumns.split(' ').length);
-    const observer = new ResizeObserver(update);
-    observer.observe(el);
-    return () => observer.disconnect();
+    void scrollY;
+    void width;
+    void store.tiles.length;
+    if (container) top = container.getBoundingClientRect().top + window.scrollY;
   });
 
   // Load the next page when the end of the grid comes into view.
   $effect(() => {
     if (!sentinel) return;
-    const observer = new IntersectionObserver((entries) => {
-      if (entries.some((e) => e.isIntersecting)) void store.loadMore();
-    }, { rootMargin: '800px' });
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) void store.loadMore();
+      },
+      { rootMargin: '800px' },
+    );
     observer.observe(sentinel);
     return () => observer.disconnect();
   });
 
-  // Keep the selection visible while moving with the keyboard (and after the loupe).
+  // Keep the selection visible while moving with the keyboard (rows may not exist in the
+  // DOM yet, so scroll by computed offsets).
   $effect(() => {
     const t = store.tileIndex;
-    if (store.view !== 'grid' || !grid) return;
-    grid.children[t]?.scrollIntoView({ block: 'nearest' });
+    if (store.view !== 'grid') return;
+    untrack(() => {
+      const header = document.querySelector('header')?.getBoundingClientRect().bottom ?? 0;
+      const y = top + Math.floor(t / geometry.columns) * geometry.rowHeight;
+      if (y < window.scrollY + header) window.scrollTo({ top: y - header - 8 });
+      else if (y + geometry.cell > window.scrollY + window.innerHeight)
+        window.scrollTo({ top: y + geometry.cell - window.innerHeight + 8 });
+    });
   });
 
   function onClick(t: number) {
@@ -49,47 +74,63 @@
   );
 </script>
 
+<svelte:window bind:scrollY bind:innerHeight bind:innerWidth />
+
 {#if store.assets.length === 0 && !store.loading}
   <p class="empty">{emptyText}</p>
 {/if}
 
-<div class="grid" bind:this={grid}>
-  {#each store.tiles as tile, t (tile.kind === 'stack' ? `g${tile.group.id}` : store.assets[tile.index]!.id)}
-    {@const a = store.assets[tile.index]!}
-    {@const stack = tile.kind === 'stack' ? tile : null}
-    <button
-      class="cell"
-      class:stack={stack !== null}
-      class:selected={t === store.tileIndex}
-      class:keep={!stack && a.state === 'keep'}
-      class:reject={!stack && a.state === 'reject'}
-      onclick={() => onClick(t)}
-      ondblclick={() => store.openTile(t)}
-      title={stack ? `${stack.group.kind} group of ${stack.group.size}: open to compare` : `${a.path} · ${takenAt(a)}`}
-      aria-label={stack ? `${stack.group.kind} group of ${stack.group.size}` : `${a.path}, ${a.state}`}
-    >
-      <img src={thumbUrl(a)} alt="" loading="lazy" decoding="async" />
-      {#if stack}
-        {@const decided = stack.members.filter((i) => store.assets[i]!.state !== 'undecided').length}
-        <span class="badge count">❏ {stack.group.size}</span>
-        {#if decided > 0}<span class="badge state progress">{decided}/{stack.members.length}</span>{/if}
-      {:else}
-        {#if a.state !== 'undecided'}
-          <span class="badge state">{a.state === 'keep' ? '✓' : '✕'}</span>
+<div
+  class="grid"
+  bind:this={container}
+  bind:clientWidth={width}
+  style:height="{Math.max(0, rows * geometry.rowHeight - geometry.gap)}px"
+>
+  <div
+    class="window"
+    style:transform="translateY({range.first * geometry.rowHeight}px)"
+    style:grid-template-columns="repeat({geometry.columns}, {geometry.cell}px)"
+    style:gap="{geometry.gap}px"
+  >
+    {#each visible as tile, i (tile.kind === 'stack' ? `g${tile.group.id}` : store.assets[tile.index]!.id)}
+      {@const t = first + i}
+      {@const a = store.assets[tile.index]!}
+      {@const stack = tile.kind === 'stack' ? tile : null}
+      <button
+        class="cell"
+        class:stack={stack !== null}
+        class:selected={t === store.tileIndex}
+        class:keep={!stack && a.state === 'keep'}
+        class:reject={!stack && a.state === 'reject'}
+        style:height="{geometry.cell}px"
+        onclick={() => onClick(t)}
+        ondblclick={() => store.openTile(t)}
+        title={stack ? `${stack.group.kind} group of ${stack.group.size}: open to compare` : `${a.path} · ${takenAt(a)}`}
+        aria-label={stack ? `${stack.group.kind} group of ${stack.group.size}` : `${a.path}, ${a.state}`}
+      >
+        <img src={thumbUrl(a)} alt="" loading="lazy" decoding="async" />
+        {#if stack}
+          {@const decided = stack.members.filter((m) => store.assets[m]!.state !== 'undecided').length}
+          <span class="badge count">❏ {stack.group.size}</span>
+          {#if decided > 0}<span class="badge state progress">{decided}/{stack.members.length}</span>{/if}
+        {:else}
+          {#if a.state !== 'undecided'}
+            <span class="badge state">{a.state === 'keep' ? '✓' : '✕'}</span>
+          {/if}
+          <span class="badges">
+            {#if a.picked}<span class="badge" title="Picked">★</span>{/if}
+            {#if a.suggested && !a.picked}<span class="badge" title="Suggested: sharpest of its group">✦</span>{/if}
+            {#if a.rating}<span class="badge">{a.rating}★</span>{/if}
+            {#if isVideo(a)}<span class="badge">▶</span>{/if}
+            {#if a.files > 1}<span class="badge" title="{a.files} files (RAW, sidecar…)">+{a.files - 1}</span>{/if}
+            {#each a.groups as g (g.id)}
+              <span class="badge" title="{g.kind} group of {g.size}">{g.kind === 'duplicate' ? '⧉' : '❏'}{g.size}</span>
+            {/each}
+          </span>
         {/if}
-        <span class="badges">
-          {#if a.picked}<span class="badge" title="Picked">★</span>{/if}
-          {#if a.suggested && !a.picked}<span class="badge" title="Suggested: sharpest of its group">✦</span>{/if}
-          {#if a.rating}<span class="badge">{a.rating}★</span>{/if}
-          {#if isVideo(a)}<span class="badge">▶</span>{/if}
-          {#if a.files > 1}<span class="badge" title="{a.files} files (RAW, sidecar…)">+{a.files - 1}</span>{/if}
-          {#each a.groups as g (g.id)}
-            <span class="badge" title="{g.kind} group of {g.size}">{g.kind === 'duplicate' ? '⧉' : '❏'}{g.size}</span>
-          {/each}
-        </span>
-      {/if}
-    </button>
-  {/each}
+      </button>
+    {/each}
+  </div>
 </div>
 <div bind:this={sentinel} class="sentinel">
   {#if store.loading}<span class="muted">Loading…</span>{/if}
@@ -97,19 +138,14 @@
 
 <style>
   .grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-    gap: 6px;
+    position: relative;
   }
-  @media (max-width: 640px) {
-    .grid {
-      grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
-      gap: 3px;
-    }
+  .window {
+    display: grid;
+    will-change: transform;
   }
   .cell {
     position: relative;
-    aspect-ratio: 1;
     padding: 0;
     border: 0;
     border-radius: 6px;
@@ -130,33 +166,40 @@
   .cell.selected {
     outline: 3px solid var(--focus);
   }
-  /* A stack looks like a pile of photos. */
-  .cell.stack {
-    overflow: visible;
-    box-shadow:
-      4px -4px 0 -1px var(--surface-2),
-      4px -4px 0 0 var(--border),
-      8px -8px 0 -2px var(--surface-2),
-      8px -8px 0 -1px var(--border);
-    margin: 8px 8px 0 0;
-  }
-  .cell.stack img {
-    border-radius: 6px;
-  }
-  .badge.count {
-    position: absolute;
-    left: 5px;
-    bottom: 5px;
-    font-weight: 600;
-  }
-  .badge.progress {
-    background: rgb(0 0 0 / 0.6);
-    font-weight: 500;
-  }
   .cell.keep {
     box-shadow: inset 0 0 0 3px var(--keep);
   }
+  /* A stack looks like a pile of photos, inside the same square as any tile. */
+  .cell.stack {
+    overflow: visible;
+    background: transparent;
+  }
+  .cell.stack::before,
+  .cell.stack::after {
+    content: '';
+    position: absolute;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface-2);
+  }
+  .cell.stack::before {
+    inset: 0 0 8px 8px;
+  }
+  .cell.stack::after {
+    inset: 4px 4px 4px 4px;
+  }
+  .cell.stack img {
+    position: absolute;
+    z-index: 1;
+    left: 0;
+    bottom: 0;
+    width: calc(100% - 8px);
+    height: calc(100% - 8px);
+    border-radius: 6px;
+  }
   .badge {
+    position: relative;
+    z-index: 2;
     padding: 1px 6px;
     border-radius: 999px;
     background: rgb(0 0 0 / 0.6);
@@ -170,14 +213,29 @@
     right: 6px;
     font-weight: 700;
   }
+  .stack .badge.state {
+    top: 14px;
+    right: 14px;
+  }
   .keep .badge.state {
     background: var(--keep);
   }
   .reject .badge.state {
     background: var(--reject);
   }
+  .badge.count {
+    position: absolute;
+    left: 5px;
+    bottom: 5px;
+    font-weight: 600;
+  }
+  .badge.progress {
+    background: rgb(0 0 0 / 0.6);
+    font-weight: 500;
+  }
   .badges {
     position: absolute;
+    z-index: 2;
     left: 5px;
     bottom: 5px;
     display: flex;

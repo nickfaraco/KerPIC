@@ -287,13 +287,43 @@ list is reloaded, so nothing jumps under the cursor.
 | `Ctrl/⌘+Z`, `Ctrl/⌘+Shift+Z` (`Ctrl/⌘+Y`) | undo / redo |
 | `?` | shortcut help |
 
-**Touch (Phase 2)**: tap selects, tapping the selected photo opens it. All actions have
-buttons of at least 44 px, and hover styles apply only to devices that can hover.
+**Touch**: tap selects, tapping the selected photo opens it. All actions have buttons of
+at least 44 px, and hover styles apply only to devices that can hover. Gestures
+(`src/lib/gestures.ts`: a pure classifier plus a `use:gestures` action on pointer events):
 
-**Planned (Phase 3, M3)**: swipe gestures (up = reject, down = keep, sideways = navigate,
-pinch = zoom), a virtualized grid, PWA install.
+| Where | Gesture | Action |
+|---|---|---|
+| Photo (loupe) | swipe ← / → | next / previous photo |
+| Photo | swipe ↑ / ↓ | reject / keep (the photo flies off, then the next comes in) |
+| Photo, compare | pinch | zoom at the fingers (synchronized in compare) |
+| Photo, compare | double tap | fit ↔ 100 % at that point |
+| Photo, compare | one finger while zoomed | pan (swipes are off while zoomed) |
+| Compare | swipe ← / → | next / previous in the group; tap a pane to focus it |
 
-Pure TypeScript helpers (stacks, zoom math) have vitest tests (`npm test` in `web/`).
+A swipe travels ≥ 60 px or is a fast flick (≥ 0.6 px/ms over ≥ 25 px), along an axis that
+dominates the other by 1.5×; diagonal strokes are ignored. The mouse never swipes (it
+drags to pan when zoomed). `touch-action: none` is set on the photo stages only.
+The loupe also zooms with the wheel, double-click and `Z`/`Space`/`+`/`-`, using the same
+`zoom.ts` layout as compare, and layers `/full` over the preview once zoomed past it.
+
+**Virtualized grid** (`src/lib/virtual.ts`): square tiles in fixed rows. Only the rows in view
+± 3 are in the DOM (~50–70 tiles), inside a container with the full virtual height. Keyboard
+selection scrolls by computed offsets. Pages still load as you scroll. In a 3000-photo test
+library, the DOM held 45–65 tiles whatever the scroll position.
+
+**Installable app (PWA)**: `manifest.webmanifest` (standalone, theme colors, 192/512/maskable
+icons, Apple touch icon) and a hand-written `sw.js`, registered only in secure contexts
+(HTTPS or localhost). Strategies:
+- the page: network-first, so an upgraded kerpic shows at once;
+- `/assets/*` and `/api/thumb|preview/*`: cache-first, since they are named by content and
+  never change; images are capped at 2000 entries;
+- icons and manifest: stale-while-revalidate;
+- the rest of `/api`: network only.
+
+This is not an offline mode: decisions always need the server.
+
+Pure TypeScript helpers (stacks, zoom, gestures, grid geometry) have vitest tests
+(`npm test` in `web/`).
 
 ## 11. HTTP API
 
@@ -371,7 +401,8 @@ Planned crates: `axum`, `tokio`, `tower-http`, `rusqlite` (bundled), `rusqlite_m
 - [x] Stacks, pick-best, 2-up/4-up synchronized zoom (full resolution when zoomed), eliminate mode.
 - [x] Perceptual hash + sharpness at scan time (with backfill), "similar" groups, sharpest-first
       ranking, full-resolution zoom renders for HEIC/RAW.
-- [ ] Touch gestures, PWA manifest + service worker, preview prefetching.
+- [x] Touch gestures (swipe/pinch/double tap/pan), loupe zoom, PWA manifest + service worker,
+      virtualized grid, preview prefetching.
 
 ### Phase 4 — organizing & import
 - [ ] Upload from the phone's browser straight into `inbox/`; watch `inbox/` (`notify`).

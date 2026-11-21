@@ -13,6 +13,10 @@ Design and roadmap: [ARCHITECTURE.md](ARCHITECTURE.md).
   `kerpic groups` (duplicates, bursts) work.
 - Phase 2: done. `kerpic serve` runs the web UI (grid, loupe, keep/reject, undo, apply), backed
   by the HTTP API and the crash-safe `kerpic apply`.
+- Phase 3: done.
+  - Sharpness and look-alike analysis, with "similar" groups and suggested best shots.
+  - Stacks, a synchronized compare view and eliminate mode.
+  - Full-resolution zoom, touch gestures, an installable app (PWA) and a virtualized grid.
 
 ## Development
 
@@ -58,6 +62,29 @@ forwards `/api` to port 7777. Type-check with `npm run check`, unit-test with `n
 Bursts and similar photos appear as stacks in the grid. Open one (Enter, or tap it twice)
 to compare its photos side by side with synchronized zoom, or press `E` to eliminate
 until one is left.
+
+### Using it on your phone or iPad
+
+kerpic stays on your computer and listens only on localhost. [Tailscale Serve](https://tailscale.com/kb/1312/serve)
+gives it a private HTTPS address on all your devices. HTTPS is what lets the browser install
+kerpic as an app.
+
+1. In the Tailscale admin console, enable **MagicDNS** and **HTTPS certificates**.
+2. On the computer that runs kerpic:
+
+   ```bash
+   ./target/release/kerpic --home ~/Photos serve      # stays on 127.0.0.1:7777
+   tailscale serve --bg 7777                           # https://<machine>.<tailnet>.ts.net
+   ```
+
+3. On the phone or iPad (signed in to the same tailnet), open that address. Install it with
+   **Share → Add to Home Screen** (iOS/iPadOS) or **Install app** (Android Chrome).
+
+Only your own tailnet devices can reach it. Stop sharing with `tailscale serve --https=443 off`.
+
+**Gestures:**
+- **Photo:** swipe ←/→ to move, ↑ to reject, ↓ to keep; pinch or double-tap to zoom, drag to pan when zoomed.
+- **Compare:** pinch to zoom all panes together, swipe ←/→ through the group.
 
 ### Serving the API
 

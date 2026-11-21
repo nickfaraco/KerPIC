@@ -46,6 +46,9 @@ class Store {
   index = $state(0);
   /** Collapse burst/similar groups into one grid tile. */
   stacked = $state(true);
+  /** Zoom of the loupe (reset when the photo changes) and the size of its stage. */
+  loupeZoom = $state<ZoomView>(FIT);
+  loupePane = $state<Size>({ width: 1, height: 1 });
   compare = $state<CompareState | null>(null);
 
   summary = $state<Summary | null>(null);
@@ -113,7 +116,9 @@ class Store {
 
   select(i: number) {
     if (this.assets.length === 0) return;
-    this.index = Math.max(0, Math.min(this.assets.length - 1, i));
+    const next = Math.max(0, Math.min(this.assets.length - 1, i));
+    if (next !== this.index) this.loupeZoom = FIT;
+    this.index = next;
     // Keep a page ahead loaded while moving through the list.
     if (this.assets.length - this.index < 30) void this.loadMore();
   }
@@ -174,17 +179,22 @@ class Store {
     else this.notify('This photo is not in a group');
   }
 
-  /** Keyboard zoom in compare, around the pane center, sized by the focused photo. */
-  compareZoom(kind: 'toggle' | 'in' | 'out') {
+  /** Keyboard zoom around the center, in the loupe or compare (sized by the focused photo). */
+  zoomKey(kind: 'toggle' | 'in' | 'out') {
     const c = this.compare;
-    const m = this.compareCurrent;
-    if (!c || !m) return;
-    const image = { width: m.width ?? 2048, height: m.height ?? 2048 };
-    const center = { x: c.pane.width / 2, y: c.pane.height / 2 };
-    c.zoom =
+    const inCompare = this.view === 'compare' && c;
+    const a = inCompare ? this.compareCurrent : this.current;
+    const pane = inCompare ? c.pane : this.loupePane;
+    const view = inCompare ? c.zoom : this.loupeZoom;
+    if (!a) return;
+    const image = imageSize(a);
+    const center = { x: pane.width / 2, y: pane.height / 2 };
+    const next =
       kind === 'toggle'
-        ? toggleActualSize(c.zoom, c.pane, image)
-        : zoomAt(c.zoom, kind === 'in' ? 1.5 : 1 / 1.5, center, c.pane, image);
+        ? toggleActualSize(view, pane, image)
+        : zoomAt(view, kind === 'in' ? 1.5 : 1 / 1.5, center, pane, image);
+    if (inCompare) c.zoom = next;
+    else this.loupeZoom = next;
   }
 
   /** In eliminate mode with one photo left: keep it (and reject the rest). */
@@ -396,6 +406,11 @@ class Store {
     clearTimeout(this.#messageTimer);
     this.#messageTimer = setTimeout(() => (this.message = null), error ? 6000 : 2500);
   }
+}
+
+/** Display size of an asset for zoom layout (preview size if unknown). */
+export function imageSize(a: Asset): Size {
+  return { width: a.width ?? 2048, height: a.height ?? 2048 };
 }
 
 export const store = new Store();
