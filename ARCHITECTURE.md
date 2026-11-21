@@ -134,8 +134,12 @@ stopped; files whose preview failed keep `files.error` and are not retried until
 ## 6. Decisions and undo
 
 - Every UI action produces a **batch** (e.g. "pick #3" = picked #3 + reject 5 siblings).
-- Each batch writes its old and new values to `decision_log`; undo replays a batch backwards.
-- Decisions are cheap and reversible because they touch only the database.
+- Each batch writes its old and new values to `decision_log`; undo replays the newest
+  batch backwards, redo replays the oldest undone one forwards, and any new action
+  discards the redo history (`kerpic_core::decisions`).
+- Changes that change nothing are not logged; ratings are 1–5 (or cleared).
+- Decisions are cheap and reversible because they touch only the database. Undoing a
+  decision never moves files; undoing an **apply** does (§7).
 
 ## 7. Apply (crash-safe file operations)
 
@@ -243,19 +247,30 @@ score (sharpness first).
 
 **Speed:** prefetch previews of the next/previous ~3 photos; thumbnails for the grid only.
 
-## 11. HTTP API (sketch, Phase 2)
+## 11. HTTP API
 
-```
-GET  /api/assets?filter=undecided&cursor=…      paged list
-GET  /api/groups?kind=burst&cursor=…
-GET  /api/assets/{id}                           metadata + decision + group
-GET  /api/assets/{id}/thumb | /preview | /original
-POST /api/decisions        { changes: [{ asset, state?, picked?, rating? }] } → { batch }
-POST /api/undo  /api/redo
-GET  /api/apply/plan
-POST /api/apply            → { apply_id }
-GET  /api/events           SSE: scan / thumbnail / apply progress
-```
+`kerpic serve [--addr 127.0.0.1:7777]` serves the API and the embedded UI (axum; DB work
+runs on blocking threads; JSON is gzip-compressed). Errors are `{"error": "…"}` with a
+404 / 400 / 409 / 500 status. Read models live in `kerpic_core::query`.
+
+| Method | Path | Returns |
+|---|---|---|
+| GET | `/api/summary` | decision and location counts, group counts, pending apply totals, `undoable_apply` |
+| GET | `/api/assets?state=&location=&after=&limit=` | `{items, next}`: assets in capture-time order (undated last). `state`: `undecided`/`keep`/`reject`/`all`; `location`: `active` (default: inbox + library), `inbox`, `library`, `trash`, `all`; `after` = the previous page's `next` |
+| GET | `/api/assets/{id}` | the summary plus GPS and `file_list` |
+| GET | `/api/assets/{id}/original` | the primary file (JPEG/PNG/WebP/MP4/MOV, with range requests), otherwise a 307 to its preview |
+| GET | `/api/thumb/{hash}`, `/api/preview/{hash}` | cache JPEGs, `Cache-Control: immutable` |
+| GET | `/api/groups?kind=` | `[{id, kind, assets}]`, members in rank order |
+| POST | `/api/decisions` | `{changes: [{asset, state?, picked?, rating? (0 clears)}]}` → `{batch, decisions}` |
+| POST | `/api/groups/{id}/pick` | `{asset}` → `{batch, decisions}` (keep + pick it, reject the others) |
+| POST | `/api/undo`, `/api/redo` | `{batch, decisions}` (`batch: null` when there is nothing to do) |
+| GET | `/api/apply/plan` | totals, `ops: [{asset, from, to}]`, `undoable_apply` |
+| POST | `/api/apply`, `/api/apply/undo` | `{apply_id, done, failed}` (undo: `null` when nothing to undo) |
+| POST | `/api/scan` | scan summary |
+
+Scan and apply run on their own connection, one at a time (`409` if one is already running).
+Without authentication, `--addr` other than loopback prints a warning. Later: SSE progress
+(`/api/events`) and a login.
 
 ## 12. Code layout
 
@@ -267,7 +282,7 @@ kerpic/
                                 (features: heic, raw)
   crates/index/   kerpic-index  the scan pipeline: walk, reconcile, pair, parallel
                                 hashing and rendering (core + media + rayon)
-  crates/server/  kerpic        the binary: CLI (clap) + axum server + embedded UI
+  crates/server/  kerpic        the binary: CLI (clap) + axum server (`serve/`) + embedded UI
   web/                          Svelte + TypeScript PWA (Phase 2)
 ```
 
@@ -297,7 +312,8 @@ Planned crates: `axum`, `tokio`, `tower-http`, `rusqlite` (bundled), `rusqlite_m
       first look at the clutter.
 
 ### Phase 2 — server + minimal UI
-- [ ] axum API, embedded Svelte app, grid + loupe, keep/reject/undo.
+- [x] Decisions with undo/redo and pick; axum HTTP API (`kerpic serve`) with the UI embedded.
+- [ ] Svelte app: grid + loupe, keep/reject/undo, apply view.
 - [x] Apply with journal, recovery, `--dry-run` and `--undo-last`; `proptest` crash tests.
 
 ### Phase 3 — comparison

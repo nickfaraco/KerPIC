@@ -22,6 +22,9 @@ pub enum Error {
     #[error("{0}")]
     Invalid(String),
 
+    #[error("{0} not found")]
+    NotFound(String),
+
     /// A simulated crash (fault-injection hooks in tests).
     #[error("interrupted")]
     Interrupted,

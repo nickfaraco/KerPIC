@@ -10,6 +10,7 @@ mod apply_cmd;
 mod groups_cmd;
 mod probe_cmd;
 mod scan_cmd;
+mod serve;
 
 #[derive(Parser)]
 #[command(version, about = "Fast photo culling and organizing")]
@@ -65,8 +66,9 @@ enum Command {
         #[arg(long, short)]
         yes: bool,
     },
-    /// Start the web UI. (Phase 2)
+    /// Start the web UI and API.
     Serve {
+        /// Address to listen on. Use 0.0.0.0:7777 to allow other devices (no login yet!).
         #[arg(long, default_value = "127.0.0.1:7777")]
         addr: String,
     },
@@ -108,9 +110,9 @@ fn main() -> Result<()> {
             require_home(&cli.home)?;
             apply_cmd::run(&layout, dry_run, undo_last, yes)?;
         }
-        Command::Serve { .. } => {
+        Command::Serve { addr } => {
             require_home(&cli.home)?;
-            bail!("not implemented yet — see the roadmap in ARCHITECTURE.md");
+            serve::run(layout, &addr)?;
         }
     }
     Ok(())

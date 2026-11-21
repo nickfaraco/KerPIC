@@ -5,10 +5,12 @@
 
 pub mod apply;
 pub mod db;
+pub mod decisions;
 pub mod error;
 pub mod grouping;
 pub mod layout;
 pub mod model;
+pub mod query;
 pub mod scan;
 pub mod store;
 

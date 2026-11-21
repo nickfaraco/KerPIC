@@ -11,7 +11,7 @@ Design and roadmap: [ARCHITECTURE.md](ARCHITECTURE.md).
 - Phase 0: `kerpic probe` works (metadata, hash, preview/thumbnail build, timings).
 - Phase 1: done. `kerpic init`, `kerpic scan` (index, pairing, previews) and
   `kerpic groups` (duplicates, bursts) work.
-- Phase 2 (in progress): `kerpic apply` works. `serve` and the web UI are next.
+- Phase 2 (in progress): `kerpic apply` and the HTTP API (`kerpic serve`) work. The web UI is next.
 
 ## Development
 
@@ -38,9 +38,23 @@ cargo run --release -- --home ~/Photos groups                    # both kinds, 2
 cargo run --release -- --home ~/Photos groups --kind burst --limit 50
 ```
 
+### Serving the API
+
+```bash
+cargo run --release -- --home ~/Photos serve                       # http://127.0.0.1:7777
+cargo run --release -- --home ~/Photos serve --addr 0.0.0.0:7777   # other devices too (no login yet!)
+```
+
+Endpoints are listed in ARCHITECTURE.md §11. For example, to keep an asset:
+
+```bash
+curl -X POST localhost:7777/api/decisions -H 'content-type: application/json' \
+  -d '{"changes":[{"asset":1,"state":"keep"}]}'
+```
+
 ### Applying decisions
 
-Until the UI exists, decisions are set in the database (`decisions.state` = `keep` / `reject`).
+Decisions come from the API (or the UI, once it exists).
 
 ```bash
 cargo run --release -- --home ~/Photos apply --dry-run   # show the moves

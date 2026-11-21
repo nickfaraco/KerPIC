@@ -3,3 +3,4 @@ node_modules/
 .DS_Store
 # local kerpic homes used while developing
 /dev-home/
+/web/dist/
