@@ -18,6 +18,13 @@ pub enum Error {
 
     #[error("invalid value {value:?} for {what}")]
     Parse { what: &'static str, value: String },
+
+    #[error("{0}")]
+    Invalid(String),
+
+    /// A simulated crash (fault-injection hooks in tests).
+    #[error("interrupted")]
+    Interrupted,
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

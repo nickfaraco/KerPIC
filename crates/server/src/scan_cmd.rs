@@ -39,6 +39,13 @@ fn describe(p: Progress) -> String {
 }
 
 fn print_report(r: &ScanReport) {
+    if !r.recovered.is_empty() {
+        let rec = &r.recovered;
+        println!(
+            "Recovered an interrupted apply: {} finished, {} rolled back, {} failed.",
+            rec.finished, rec.rolled_back, rec.failed
+        );
+    }
     println!(
         "Scanned {} — {} files in {:.1} s",
         r.roots.join(", "),

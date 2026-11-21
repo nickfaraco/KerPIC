@@ -139,24 +139,39 @@ stopped; files whose preview failed keep `files.error` and are not retried until
 
 ## 7. Apply (crash-safe file operations)
 
-Apply turns decisions into file moves:
+Apply turns decisions into file moves (`kerpic_core::apply`, `kerpic apply`):
 
-- `keep` assets in `inbox/` → `library/YYYY/YYYY-MM-DD/<name>` (name clashes get a suffix)
-- `reject` assets anywhere → `trash/<apply-date>/<root>/<relative path>`
-- `undecided` assets are left alone.
+- `keep` assets in `inbox/` → `library/YYYY/YYYY-MM-DD/<name>`, by capture date as
+  wall-clock time (offset applied); no date → `library/undated/`. Keepers already in
+  `library/` stay where they are.
+- `reject` assets in `inbox/` or `library/` → `trash/<apply date>/<root>/<relative path>`.
+- `undecided` assets are left alone. All files of an asset (RAW, sidecar) move together.
+- Nothing is ever overwritten: a clash adds `-1`, `-2`… after the part of the name before
+  the first `.`, the same for every file of the asset (`IMG_1.jpg` + `IMG_1.DNG.xmp` →
+  `IMG_1-1.jpg` + `IMG_1-1.DNG.xmp`).
+- Folders emptied in `library/` and `trash/` are removed; the inbox's folders are left alone.
+- The trash is not scanned and not grouped. Emptying it is up to you for now.
 
-Protocol (write-ahead journal in `ops`):
+Protocol (write-ahead journal: `applies` + `ops`, which store root + relative path of both ends):
 
-1. **Plan:** compute every move and insert it as `planned`, in one transaction (an `apply_id`).
-   `kerpic apply --dry-run` stops here and prints the plan.
-2. **Execute** each op: same filesystem → `rename`; otherwise copy → fsync → re-hash →
-   delete source. Mark `done` (updating `files.root_id/rel_path`) in the same transaction.
-3. **Recovery on startup:** for each `planned` op, check the disk:
-   source present → retry or roll back; destination present with matching hash → mark `done`.
-4. **Undo of an apply** = run the journal backwards for that `apply_id`.
+1. **Plan** (pure): `kerpic apply --dry-run` stops here and prints it.
+2. **Journal**: one transaction inserts the `applies` row and every op as `planned`.
+3. **Execute** each op: same filesystem → `rename`; otherwise copy to `<dst>.kerpic-tmp`
+   → fsync → re-hash and compare → rename into place → delete the source. Then one
+   transaction marks the op `done` and updates `files.root_id/rel_path`. A failing op is
+   marked `failed` and the rest continue.
+4. **Recovery** (`apply::recover`, run before every apply and scan): for each `planned` op,
+   - destination present with the right hash, source gone → finish;
+   - both present and destination verified → delete the source, finish;
+   - source present, destination absent → `rolled_back` (just apply again);
+   - neither, or a destination with other content → `failed`, files left alone.
+5. **Undo** (`kerpic apply --undo-last`): a new apply (`applies.undoes`) made of the
+   reverse moves of the newest not-yet-undone apply, so it is journaled and crash-safe too.
+   Decisions are kept, so applying again repeats the same moves.
 
-Ops must be idempotent; this layer gets property-based tests (`proptest`) that kill
-the process at random points and check that no file is lost or duplicated.
+Tests: planning rules, each recovery state, undo, and a `proptest` that crashes at random
+ops and stages (including mid-copy), recovers and applies again. It checks that every file
+exists exactly once, where its row says, and that each asset ends where its decision says.
 
 ## 8. Media pipeline
 
@@ -283,7 +298,7 @@ Planned crates: `axum`, `tokio`, `tower-http`, `rusqlite` (bundled), `rusqlite_m
 
 ### Phase 2 — server + minimal UI
 - [ ] axum API, embedded Svelte app, grid + loupe, keep/reject/undo.
-- [ ] Apply with journal, recovery and `--dry-run`; `proptest` crash tests.
+- [x] Apply with journal, recovery, `--dry-run` and `--undo-last`; `proptest` crash tests.
 
 ### Phase 3 — comparison
 - [ ] Stacks, pick-best, 2-up/4-up synchronized zoom, eliminate mode.

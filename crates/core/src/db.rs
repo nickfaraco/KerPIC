@@ -11,6 +11,7 @@ use crate::Result;
 const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_init.sql"),
     include_str!("../migrations/0002_scan.sql"),
+    include_str!("../migrations/0003_apply.sql"),
 ];
 
 fn migrations() -> Migrations<'static> {
@@ -33,6 +34,8 @@ pub fn open_in_memory() -> Result<Connection> {
 
 fn prepare(mut conn: Connection) -> Result<Connection> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
+    // Scan, Apply and the API use separate connections; wait instead of failing on a lock.
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
     migrations().to_latest(&mut conn)?;
     Ok(conn)
 }

@@ -6,6 +6,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use kerpic_core::layout::Layout;
 
+mod apply_cmd;
 mod groups_cmd;
 mod probe_cmd;
 mod scan_cmd;
@@ -52,11 +53,17 @@ enum Command {
         #[arg(long)]
         rebuild: bool,
     },
-    /// Move keepers to library/ and rejects to trash/. (Phase 2)
+    /// Move keepers into library/YYYY/YYYY-MM-DD/ and rejects into trash/.
     Apply {
         /// Print the plan without touching any file.
         #[arg(long)]
         dry_run: bool,
+        /// Undo the most recent apply instead.
+        #[arg(long)]
+        undo_last: bool,
+        /// Don't ask for confirmation.
+        #[arg(long, short)]
+        yes: bool,
     },
     /// Start the web UI. (Phase 2)
     Serve {
@@ -93,7 +100,15 @@ fn main() -> Result<()> {
             require_home(&cli.home)?;
             groups_cmd::run(&layout, kind, limit, rebuild)?;
         }
-        Command::Apply { .. } | Command::Serve { .. } => {
+        Command::Apply {
+            dry_run,
+            undo_last,
+            yes,
+        } => {
+            require_home(&cli.home)?;
+            apply_cmd::run(&layout, dry_run, undo_last, yes)?;
+        }
+        Command::Serve { .. } => {
             require_home(&cli.home)?;
             bail!("not implemented yet — see the roadmap in ARCHITECTURE.md");
         }

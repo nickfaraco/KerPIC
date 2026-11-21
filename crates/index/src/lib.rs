@@ -70,6 +70,8 @@ pub struct ScanReport {
     pub indexed: usize,
     /// Assets whose preview + thumbnail were (re)generated.
     pub rendered: usize,
+    /// Ops settled from an apply that was interrupted earlier.
+    pub recovered: kerpic_core::apply::RecoveryReport,
     /// Duplicate and burst groups after the scan (rebuilt every time).
     pub groups: GroupCounts,
     /// Per-file problems: (path, message).
@@ -85,7 +87,11 @@ pub fn scan(
     mut progress: impl FnMut(Progress),
 ) -> Result<ScanReport> {
     let start = Instant::now();
-    let mut report = ScanReport::default();
+    // Settle an interrupted apply first, so its half-done moves aren't seen as file moves.
+    let mut report = ScanReport {
+        recovered: kerpic_core::apply::recover(conn)?,
+        ..ScanReport::default()
+    };
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(options.jobs.unwrap_or(0))
         .build()?;

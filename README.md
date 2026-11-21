@@ -10,7 +10,8 @@ Design and roadmap: [ARCHITECTURE.md](ARCHITECTURE.md).
 
 - Phase 0: `kerpic probe` works (metadata, hash, preview/thumbnail build, timings).
 - Phase 1: done. `kerpic init`, `kerpic scan` (index, pairing, previews) and
-  `kerpic groups` (duplicates, bursts) work. `apply` and `serve` are stubs (Phase 2).
+  `kerpic groups` (duplicates, bursts) work.
+- Phase 2 (in progress): `kerpic apply` works. `serve` and the web UI are next.
 
 ## Development
 
@@ -36,6 +37,19 @@ Each scan also rebuilds duplicate and burst groups. To look at them:
 cargo run --release -- --home ~/Photos groups                    # both kinds, 20 groups each
 cargo run --release -- --home ~/Photos groups --kind burst --limit 50
 ```
+
+### Applying decisions
+
+Until the UI exists, decisions are set in the database (`decisions.state` = `keep` / `reject`).
+
+```bash
+cargo run --release -- --home ~/Photos apply --dry-run   # show the moves
+cargo run --release -- --home ~/Photos apply             # asks before moving (--yes to skip)
+cargo run --release -- --home ~/Photos apply --undo-last # put the last apply back
+```
+
+Keepers go to `library/YYYY/YYYY-MM-DD/`, rejects to `trash/<date>/`. Nothing is overwritten,
+every move is journaled, and an interrupted apply is finished or rolled back automatically.
 
 ### Probing files (Phase 0)
 

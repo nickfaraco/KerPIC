@@ -3,6 +3,7 @@
 //! This crate deliberately knows nothing about HTTP or image decoding, so it is
 //! easy to unit-test and can be reused by other front-ends (CLI, server, Tauri).
 
+pub mod apply;
 pub mod db;
 pub mod error;
 pub mod grouping;

@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc ada0896c6c9cb88337d34f769dc620017d217bf42161aca35ef478ac3c9db1d5 # shrinks to assets = [GenAsset { state: Keep, in_library: false, files: 1, day: None, name: 0 }, GenAsset { state: Keep, in_library: false, files: 2, day: None, name: 0 }, GenAsset { state: Keep, in_library: false, files: 3, day: None, name: 0 }, GenAsset { state: Keep, in_library: false, files: 2, day: None, name: 0 }], crash_op = 0, crash_stage = AfterMove, force_copy = false

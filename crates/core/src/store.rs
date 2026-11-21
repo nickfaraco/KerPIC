@@ -275,6 +275,86 @@ pub fn decision_state(conn: &Connection, id: AssetId) -> Result<Option<String>> 
         .optional()?)
 }
 
+/// Point a file row at a new location (after Apply moved it).
+pub fn relocate_file(conn: &Connection, id: FileId, root: RootId, rel_path: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE files SET root_id = ?2, rel_path = ?3 WHERE id = ?1",
+        params![id.0, root.0, rel_path],
+    )?;
+    Ok(())
+}
+
+/// A present file of an asset that has a decision, as input to Apply planning.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApplyFile {
+    pub file: FileId,
+    pub root: RootId,
+    pub root_kind: RootKind,
+    pub rel_path: String,
+    pub size: u64,
+    pub hash: ContentHash,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApplyAsset {
+    pub asset: AssetId,
+    pub state: crate::model::DecisionState,
+    pub taken_at_ms: Option<i64>,
+    pub tz_offset_min: Option<i32>,
+    pub files: Vec<ApplyFile>,
+}
+
+/// Assets marked keep or reject, with their present files.
+pub fn apply_candidates(conn: &Connection) -> Result<Vec<ApplyAsset>> {
+    let mut stmt = conn.prepare(
+        "SELECT a.id, d.state, a.taken_at, a.tz_offset_min, f.id, f.root_id, r.kind, f.rel_path, f.size, f.content_hash
+         FROM assets a
+         JOIN decisions d ON d.asset_id = a.id
+         JOIN files f ON f.asset_id = a.id AND f.state = 'present'
+         JOIN roots r ON r.id = f.root_id
+         WHERE d.state != 'undecided'
+         ORDER BY a.id, f.id",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            AssetId(r.get(0)?),
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<i64>>(2)?,
+            r.get::<_, Option<i32>>(3)?,
+            FileId(r.get(4)?),
+            RootId(r.get(5)?),
+            r.get::<_, String>(6)?,
+            r.get::<_, String>(7)?,
+            r.get::<_, i64>(8)?,
+            hash_column(r, 9)?,
+        ))
+    })?;
+    let mut out: Vec<ApplyAsset> = Vec::new();
+    for row in rows {
+        let (asset, state, taken_at_ms, tz_offset_min, file, root, root_kind, rel_path, size, hash) =
+            row?;
+        let file = ApplyFile {
+            file,
+            root,
+            root_kind: root_kind.parse()?,
+            rel_path,
+            size: size as u64,
+            hash,
+        };
+        match out.last_mut() {
+            Some(last) if last.asset == asset => last.files.push(file),
+            _ => out.push(ApplyAsset {
+                asset,
+                state: state.parse()?,
+                taken_at_ms,
+                tz_offset_min,
+                files: vec![file],
+            }),
+        }
+    }
+    Ok(out)
+}
+
 /// An asset with a present primary file, as input to grouping.
 #[derive(Debug, Clone)]
 pub struct GroupCandidate {
@@ -293,7 +373,7 @@ pub fn group_candidates(conn: &Connection) -> Result<Vec<GroupCandidate>> {
         "SELECT a.id, f.content_hash, r.kind, f.rel_path, f.format, a.taken_at, a.taken_at_source, a.camera
          FROM assets a
          JOIN files f ON f.asset_id = a.id AND f.role = 'primary' AND f.state = 'present'
-         JOIN roots r ON r.id = f.root_id
+         JOIN roots r ON r.id = f.root_id AND r.kind != 'trash'
          ORDER BY a.id",
     )?;
     let rows = stmt.query_map([], |r| {
