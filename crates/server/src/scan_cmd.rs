@@ -6,6 +6,8 @@ use anyhow::{Context, Result};
 use kerpic_core::layout::Layout;
 use kerpic_index::{Progress, ScanOptions, ScanReport};
 
+use crate::groups_cmd::count;
+
 pub fn run(layout: &Layout, jobs: Option<usize>) -> Result<()> {
     let db = layout.db();
     let mut conn =
@@ -53,6 +55,14 @@ fn print_report(r: &ScanReport) {
         r.indexed,
         r.rendered,
         r.errors.len()
+    );
+    let g = &r.groups;
+    println!(
+        "  duplicates {} ({}) · bursts {} ({}) — see `kerpic groups`",
+        g.duplicate_groups,
+        count(g.duplicate_extra_copies, "extra copy", "extra copies"),
+        g.burst_groups,
+        count(g.burst_assets, "photo", "photos"),
     );
     for (path, message) in &r.errors {
         println!("    {}: {message}", path.display());

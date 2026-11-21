@@ -342,3 +342,34 @@ fn missing_root_folder_does_not_mark_its_files_missing() {
     no_errors(&r);
     assert_eq!(r.unchanged, 2);
 }
+
+#[test]
+fn identical_copies_form_a_duplicate_group_with_the_library_copy_first() {
+    let mut h = Home::new("duplicates");
+    h.jpeg("inbox/IMG_1.jpg", 1);
+    let bytes = fs::read(h.path("inbox/IMG_1.jpg")).unwrap();
+    h.write("library/2026/IMG_1.jpg", &bytes);
+    h.jpeg("inbox/other.jpg", 2);
+
+    let r = h.scan();
+    no_errors(&r);
+    assert_eq!(
+        (r.groups.duplicate_groups, r.groups.duplicate_extra_copies),
+        (1, 1)
+    );
+    assert_eq!(r.rendered, 2, "identical content is rendered once");
+
+    let groups = kerpic_core::store::list_groups(&h.conn, None).unwrap();
+    assert_eq!(groups.len(), 1);
+    let paths: Vec<&str> = groups[0]
+        .members
+        .iter()
+        .map(|m| m.rel_path.as_str())
+        .collect();
+    assert_eq!(paths, ["2026/IMG_1.jpg", "IMG_1.jpg"]);
+
+    // Deleting the extra copy dissolves the group on the next scan.
+    fs::remove_file(h.path("inbox/IMG_1.jpg")).unwrap();
+    let r = h.scan();
+    assert_eq!(r.groups.duplicate_groups, 0);
+}

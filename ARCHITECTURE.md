@@ -180,13 +180,23 @@ the process at random points and check that no file is lost or duplicated.
 
 From cheapest to most expensive:
 
-1. **Duplicates** — identical BLAKE3 hash.
-2. **Bursts** — consecutive shots with a gap ≤ N seconds (default 2 s), by EXIF capture time.
+1. **Duplicates** — assets whose present primary files have the same BLAKE3 hash. The
+   suggested copy to keep (rank 0) is the one in `library/`, then the shortest path.
+2. **Bursts** — consecutive shots with a gap ≤ 2 s (`DEFAULT_BURST_GAP_MS`), detected per
+   camera so two devices at one event stay apart. Only stills/RAWs with a trustworthy time
+   take part: `metadata`, or a file-name time with a time of day (not date-only names, not
+   mtimes, since copying a folder gives every file almost the same mtime). Each duplicate
+   group takes part once, through its rank-0 copy.
 3. **Similar** — perceptual-hash Hamming distance ≤ threshold, only compared within a time
    window (e.g. ±10 min), which avoids comparing every pair of photos in the library.
 4. *(later)* CLIP embeddings for semantic similarity, as an optional background job.
 
-Within a group, members are ranked by a suggested-best score (sharpness first).
+Duplicate and burst groups are derived data: `kerpic_core::grouping::rebuild` recomputes
+them from scratch at the end of every scan (decisions live on assets, so nothing is lost;
+group ids are not stable). `kerpic groups` prints them.
+
+Within a burst, members are in time order for now; Phase 3 ranks them by a suggested-best
+score (sharpness first).
 
 ## 10. UI (Svelte PWA)
 
@@ -267,8 +277,9 @@ Planned crates: `axum`, `tokio`, `tower-http`, `rusqlite` (bundled), `rusqlite_m
       changed and missing files; RAW+JPEG/XMP pairing; capture-time fallbacks.
 - [x] Thumbnails and previews in parallel into `cache/`.
 - [ ] Prune cache entries whose content is no longer indexed.
-- [ ] Duplicate and burst grouping (`grouping::bursts` has tests waiting).
-- [ ] `kerpic groups`: print groups for a first look at the clutter.
+- [x] Duplicate and burst grouping, rebuilt after every scan.
+- [x] `kerpic groups [--kind duplicate|burst] [--limit N] [--rebuild]`: print groups for a
+      first look at the clutter.
 
 ### Phase 2 — server + minimal UI
 - [ ] axum API, embedded Svelte app, grid + loupe, keep/reject/undo.

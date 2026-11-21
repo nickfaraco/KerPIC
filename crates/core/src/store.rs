@@ -1,4 +1,4 @@
-//! SQL used by the scan. Every function takes a `&Connection`, so it works the same inside
+//! SQL used by the scan and grouping. Every function takes a `&Connection`, so it works the same inside
 //! a transaction (`Transaction` derefs to `Connection`).
 
 use std::path::PathBuf;
@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::Result;
 use crate::model::{
-    AssetId, ContentHash, FileId, FileRole, FileState, RootId, RootKind, TimeSource,
+    AssetId, ContentHash, FileId, FileRole, FileState, GroupKind, RootId, RootKind, TimeSource,
 };
 use crate::scan::KnownFile;
 
@@ -273,6 +273,147 @@ pub fn decision_state(conn: &Connection, id: AssetId) -> Result<Option<String>> 
             |r| r.get(0),
         )
         .optional()?)
+}
+
+/// An asset with a present primary file, as input to grouping.
+#[derive(Debug, Clone)]
+pub struct GroupCandidate {
+    pub asset: AssetId,
+    pub hash: ContentHash,
+    pub root_kind: RootKind,
+    pub rel_path: String,
+    pub format: String,
+    pub taken_at_ms: Option<i64>,
+    pub taken_at_source: Option<TimeSource>,
+    pub camera: Option<String>,
+}
+
+pub fn group_candidates(conn: &Connection) -> Result<Vec<GroupCandidate>> {
+    let mut stmt = conn.prepare(
+        "SELECT a.id, f.content_hash, r.kind, f.rel_path, f.format, a.taken_at, a.taken_at_source, a.camera
+         FROM assets a
+         JOIN files f ON f.asset_id = a.id AND f.role = 'primary' AND f.state = 'present'
+         JOIN roots r ON r.id = f.root_id
+         ORDER BY a.id",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            AssetId(r.get(0)?),
+            hash_column(r, 1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, String>(4)?,
+            r.get::<_, Option<i64>>(5)?,
+            r.get::<_, Option<String>>(6)?,
+            r.get::<_, Option<String>>(7)?,
+        ))
+    })?;
+    rows.map(|row| {
+        let (asset, hash, root_kind, rel_path, format, taken_at_ms, source, camera) = row?;
+        Ok(GroupCandidate {
+            asset,
+            hash,
+            root_kind: root_kind.parse()?,
+            rel_path,
+            format,
+            taken_at_ms,
+            taken_at_source: source.map(|s| s.parse()).transpose()?,
+            camera,
+        })
+    })
+    .collect()
+}
+
+/// Delete all groups of `kinds` and insert `groups` (members in rank order).
+pub fn replace_groups(
+    conn: &Connection,
+    kinds: &[GroupKind],
+    groups: &[(GroupKind, Vec<AssetId>)],
+) -> Result<()> {
+    for kind in kinds {
+        conn.execute("DELETE FROM groups WHERE kind = ?1", [kind.as_str()])?;
+    }
+    let now = now_ms();
+    let mut insert_group = conn.prepare("INSERT INTO groups (kind, created_at) VALUES (?1, ?2)")?;
+    let mut insert_member =
+        conn.prepare("INSERT INTO group_members (group_id, asset_id, rank) VALUES (?1, ?2, ?3)")?;
+    for (kind, members) in groups {
+        insert_group.execute(params![kind.as_str(), now])?;
+        let group_id = conn.last_insert_rowid();
+        for (rank, asset) in members.iter().enumerate() {
+            insert_member.execute(params![group_id, asset.0, rank as i64])?;
+        }
+    }
+    Ok(())
+}
+
+/// A stored group with its members in rank order.
+#[derive(Debug, Clone)]
+pub struct GroupListing {
+    pub id: i64,
+    pub kind: GroupKind,
+    pub members: Vec<GroupMember>,
+}
+
+#[derive(Debug, Clone)]
+pub struct GroupMember {
+    pub asset: AssetId,
+    pub root_kind: RootKind,
+    pub rel_path: String,
+    pub size: u64,
+    pub taken_at_ms: Option<i64>,
+    pub tz_offset_min: Option<i32>,
+    pub camera: Option<String>,
+}
+
+/// Stored groups (optionally of one kind), in creation order.
+pub fn list_groups(conn: &Connection, kind: Option<GroupKind>) -> Result<Vec<GroupListing>> {
+    let mut stmt = conn.prepare(
+        "SELECT g.id, g.kind, a.id, r.kind, f.rel_path, f.size, a.taken_at, a.tz_offset_min, a.camera
+         FROM groups g
+         JOIN group_members gm ON gm.group_id = g.id
+         JOIN assets a ON a.id = gm.asset_id
+         JOIN files f ON f.asset_id = a.id AND f.role = 'primary' AND f.state = 'present'
+         JOIN roots r ON r.id = f.root_id
+         WHERE ?1 IS NULL OR g.kind = ?1
+         ORDER BY g.id, gm.rank",
+    )?;
+    let rows = stmt.query_map([kind.map(GroupKind::as_str)], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            AssetId(r.get(2)?),
+            r.get::<_, String>(3)?,
+            r.get::<_, String>(4)?,
+            r.get::<_, i64>(5)?,
+            r.get::<_, Option<i64>>(6)?,
+            r.get::<_, Option<i32>>(7)?,
+            r.get::<_, Option<String>>(8)?,
+        ))
+    })?;
+
+    let mut out: Vec<GroupListing> = Vec::new();
+    for row in rows {
+        let (id, kind, asset, root_kind, rel_path, size, taken_at_ms, tz_offset_min, camera) = row?;
+        let member = GroupMember {
+            asset,
+            root_kind: root_kind.parse()?,
+            rel_path,
+            size: size as u64,
+            taken_at_ms,
+            tz_offset_min,
+            camera,
+        };
+        match out.last_mut() {
+            Some(group) if group.id == id => group.members.push(member),
+            _ => out.push(GroupListing {
+                id,
+                kind: kind.parse()?,
+                members: vec![member],
+            }),
+        }
+    }
+    Ok(out)
 }
 
 fn hash_column(r: &Row<'_>, idx: usize) -> rusqlite::Result<ContentHash> {

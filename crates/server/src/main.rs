@@ -6,6 +6,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use kerpic_core::layout::Layout;
 
+mod groups_cmd;
 mod probe_cmd;
 mod scan_cmd;
 
@@ -39,8 +40,18 @@ enum Command {
         #[arg(long)]
         jobs: Option<usize>,
     },
-    /// Print duplicate / burst / similar groups. (Phase 1)
-    Groups,
+    /// Print the duplicate and burst groups found by the last scan.
+    Groups {
+        /// Only this kind of group.
+        #[arg(long, value_enum)]
+        kind: Option<groups_cmd::KindArg>,
+        /// Groups to show per kind.
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        /// Recompute the groups first instead of showing the stored ones.
+        #[arg(long)]
+        rebuild: bool,
+    },
     /// Move keepers to library/ and rejects to trash/. (Phase 2)
     Apply {
         /// Print the plan without touching any file.
@@ -74,7 +85,15 @@ fn main() -> Result<()> {
             require_home(&cli.home)?;
             scan_cmd::run(&layout, jobs)?;
         }
-        Command::Groups | Command::Apply { .. } | Command::Serve { .. } => {
+        Command::Groups {
+            kind,
+            limit,
+            rebuild,
+        } => {
+            require_home(&cli.home)?;
+            groups_cmd::run(&layout, kind, limit, rebuild)?;
+        }
+        Command::Apply { .. } | Command::Serve { .. } => {
             require_home(&cli.home)?;
             bail!("not implemented yet — see the roadmap in ARCHITECTURE.md");
         }

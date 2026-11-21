@@ -3,6 +3,7 @@
 //! ```text
 //! walk roots → classify vs. DB → hash new/changed (parallel) → detect moves → pair by
 //! name → commit structure → metadata + previews for pending assets (parallel) → commit
+//! → rebuild duplicate/burst groups
 //! ```
 //!
 //! Every step is idempotent: an interrupted scan simply resumes on the next run.
@@ -10,6 +11,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use kerpic_core::grouping::{self, GroupCounts, GroupOptions};
 use kerpic_core::layout::Layout;
 use kerpic_core::model::RootKind;
 use kerpic_core::rusqlite::Connection;
@@ -68,6 +70,8 @@ pub struct ScanReport {
     pub indexed: usize,
     /// Assets whose preview + thumbnail were (re)generated.
     pub rendered: usize,
+    /// Duplicate and burst groups after the scan (rebuilt every time).
+    pub groups: GroupCounts,
     /// Per-file problems: (path, message).
     pub errors: Vec<(PathBuf, String)>,
     pub elapsed: Duration,
@@ -98,6 +102,7 @@ pub fn scan(
 
     structure::update(conn, &pool, &walked, &mut report, &mut progress)?;
     process::run(conn, layout, &pool, &mut report, &mut progress)?;
+    report.groups = grouping::rebuild(conn, &GroupOptions::default())?;
 
     report.elapsed = start.elapsed();
     Ok(report)

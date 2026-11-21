@@ -2,7 +2,7 @@
 //! re-render previews that are missing from the cache. Workers run in parallel; all
 //! database writes happen on the calling thread, in batches.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -54,7 +54,7 @@ pub(crate) fn run(
         .collect();
     // Previews deleted from the cache (or never written). Files that failed before are not
     // retried until their content changes. Identical copies share one cache entry, so
-    // each hash is rendered once.
+    // one job per hash is enough here.
     let mut queued: HashSet<ContentHash> = jobs.iter().map(|j| j.primary.hash).collect();
     for primary in store::present_primaries(conn)? {
         if !pending_ids.contains(&primary.asset)
@@ -73,17 +73,33 @@ pub(crate) fn run(
     }
 
     let total = jobs.len();
+    // Jobs with the same content go to one worker, which renders once for all of them.
+    let mut by_hash: Vec<Vec<Job>> = Vec::new();
+    let mut slot: HashMap<ContentHash, usize> = HashMap::new();
+    for job in jobs {
+        let i = *slot.entry(job.primary.hash).or_insert_with(|| {
+            by_hash.push(Vec::new());
+            by_hash.len() - 1
+        });
+        by_hash[i].push(job);
+    }
+
     let (sender, receiver) = mpsc::channel::<Outcome>();
     let mut result = Ok(());
 
     std::thread::scope(|scope| {
-        let jobs = &jobs;
+        let by_hash = &by_hash;
         scope.spawn(move || {
             pool.install(|| {
-                jobs.par_iter().for_each_with(sender, |sender, job| {
-                    // The receiver only goes away if this thread's scope is unwinding.
-                    let _ = sender.send(process(layout, job));
-                });
+                by_hash
+                    .par_iter()
+                    .for_each_with(sender, |sender, same_content| {
+                        let mut decoded = None;
+                        for job in same_content {
+                            // The receiver only goes away if this thread's scope is unwinding.
+                            let _ = sender.send(process(layout, job, &mut decoded));
+                        }
+                    });
             });
         });
 
@@ -141,8 +157,9 @@ fn cache_complete(layout: &Layout, hash: &ContentHash) -> bool {
     layout.preview_path(hash).is_file() && layout.thumb_path(hash).is_file()
 }
 
-/// Runs on a worker thread: no database access here.
-fn process(layout: &Layout, job: &Job) -> Outcome {
+/// Runs on a worker thread: no database access here. `decoded` carries the decoded
+/// dimensions between jobs with identical content, so only the first one renders.
+fn process(layout: &Layout, job: &Job, decoded: &mut Option<(u32, u32)>) -> Outcome {
     let p = &job.primary;
     let mut out = Outcome {
         asset: p.asset,
@@ -170,7 +187,7 @@ fn process(layout: &Layout, job: &Job) -> Outcome {
     }
 
     let metadata = meta::read_metadata_with_bytes(&p.path, format, loaded.bytes.as_deref());
-    let mut dimensions = metadata.display_dimensions();
+    let mut dimensions = metadata.display_dimensions().or(*decoded);
     // Render when the cache lacks it, or when only decoding can tell the dimensions.
     let need_render = !cache_complete(layout, &p.hash) || (job.need_meta && dimensions.is_none());
     if need_render {
@@ -181,6 +198,7 @@ fn process(layout: &Layout, job: &Job) -> Outcome {
             Ok(r) => {
                 out.rendered = true;
                 dimensions = Some(r.decoded);
+                *decoded = Some(r.decoded);
             }
             Err(e) => out.error = Some(e),
         }

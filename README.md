@@ -9,8 +9,8 @@ Design and roadmap: [ARCHITECTURE.md](ARCHITECTURE.md).
 ## Status
 
 - Phase 0: `kerpic probe` works (metadata, hash, preview/thumbnail build, timings).
-- Phase 1: `kerpic init` and `kerpic scan` work (index, pairing, previews).
-  `groups`, `apply` and `serve` are stubs.
+- Phase 1: done. `kerpic init`, `kerpic scan` (index, pairing, previews) and
+  `kerpic groups` (duplicates, bursts) work. `apply` and `serve` are stubs (Phase 2).
 
 ## Development
 
@@ -29,6 +29,13 @@ cargo run --release -- --home ~/Photos scan      # re-run any time; only changes
 ```
 
 `--jobs N` limits worker threads (default: one per CPU). `KERPIC_HOME` can replace `--home`.
+
+Each scan also rebuilds duplicate and burst groups. To look at them:
+
+```bash
+cargo run --release -- --home ~/Photos groups                    # both kinds, 20 groups each
+cargo run --release -- --home ~/Photos groups --kind burst --limit 50
+```
 
 ### Probing files (Phase 0)
 
