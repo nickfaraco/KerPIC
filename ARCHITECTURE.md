@@ -217,35 +217,49 @@ group ids are not stable). `kerpic groups` prints them.
 Within a burst, members are in time order for now; Phase 3 ranks them by a suggested-best
 score (sharpness first).
 
-## 10. UI (Svelte PWA)
+## 10. UI (Svelte)
 
-**Views**
+`web/`: Svelte 5 (runes) + Vite + TypeScript, no UI framework. It is built to `web/dist`
+and embedded in the `kerpic` binary. All state lives in one store (`src/lib/state.svelte.ts`).
+One keymap table (`src/lib/keys.ts`) drives both the key handler and the `?` overlay.
 
-- **Grid** — virtualized, filter by `undecided / keep / reject / group kind / source folder`.
-- **Loupe** — one photo full screen, filmstrip, groups shown as stacks.
-- **Compare** — 2-up / 4-up with synchronized zoom and pan.
-- **Eliminate** — a group in a grid; tap/press to remove photos until one is left.
-- **Apply** — review the plan (counts, sizes, destination tree) and confirm.
+**Views (Phase 2)**
 
-**Keyboard (draft)**
+- **Grid**: thumbnails in capture order, lazy-loaded, paged as you scroll. Header tabs
+  filter by decision (with counts), a select filters by location (inbox + library / inbox /
+  library / trash). Badges: keep ✓ / reject ✕ (dimmed), picked ★, rating, video ▶, extra
+  files (+1 for RAW/XMP), duplicate ⧉ and burst ❏ groups with their size.
+- **Loupe**: the 2048 px preview (a blurred thumbnail until it loads; videos play).
+  A details panel shows date and its source, camera, size, path, Motion Photo / Ultra HDR,
+  rating stars, groups with "Pick this one", and the files of RAW+JPEG pairs. A toolbar
+  has Grid, ‹, Reject, Keep, ›, Undo and details. The next and previous previews are
+  prefetched. It is always dark. On narrow screens the details become a sheet above the toolbar.
+- **Apply**: totals, moves grouped by destination folder, a confirm dialog, the result,
+  and Undo last apply.
+
+Keep/reject/undecided advance to the next photo. Changes show immediately and roll back
+if the server refuses. A photo that no longer matches the filter stays in place until the
+list is reloaded, so nothing jumps under the cursor.
+
+**Keyboard**
 
 | Key | Action |
 |---|---|
-| `←` `→` / `h` `l` | previous / next |
-| `↑` `↓` / `k` `j` | previous / next group |
-| `K` / `X` | keep / reject |
-| `U` | reset to undecided |
-| `P` | pick this one, reject the rest of the group |
-| `C` | compare mode (2-up / 4-up toggle) |
-| `Z` / `Space` | zoom to 100 % at the cursor / toggle fit |
-| `1`–`5` | rating |
-| `Ctrl+Z` / `Ctrl+Shift+Z` | undo / redo |
+| `←` `→` / `h` `l` | previous / next photo |
+| `↑` `↓` | row above / below (grid) |
+| `Enter` / `Esc` | open the loupe / back to the grid |
+| `K` / `X` / `U` | keep / reject / undecided |
+| `P` | pick this one, reject the rest of its group |
+| `1`–`5` | rating (same key again clears it) |
+| `Ctrl/⌘+Z`, `Ctrl/⌘+Shift+Z` (`Ctrl/⌘+Y`) | undo / redo |
 | `?` | shortcut help |
 
-**Touch:** swipe up = reject, swipe down = keep, swipe left/right = navigate, pinch = zoom
-(synced in compare), long-press = context menu.
+**Touch (Phase 2)**: tap selects, tapping the selected photo opens it. All actions have
+buttons of at least 44 px, and hover styles apply only to devices that can hover.
 
-**Speed:** prefetch previews of the next/previous ~3 photos; thumbnails for the grid only.
+**Planned (Phase 3)**: compare 2-up/4-up with synchronized zoom (`C`, `Z`/`Space`),
+stacks and eliminate mode, swipe gestures (up = reject, down = keep, sideways = navigate,
+pinch = zoom), a virtualized grid, PWA install.
 
 ## 11. HTTP API
 
@@ -283,7 +297,8 @@ kerpic/
   crates/index/   kerpic-index  the scan pipeline: walk, reconcile, pair, parallel
                                 hashing and rendering (core + media + rayon)
   crates/server/  kerpic        the binary: CLI (clap) + axum server (`serve/`) + embedded UI
-  web/                          Svelte + TypeScript PWA (Phase 2)
+  web/                          Svelte 5 + Vite + TypeScript UI, built into web/dist and
+                                embedded in the binary
 ```
 
 Planned crates: `axum`, `tokio`, `tower-http`, `rusqlite` (bundled), `rusqlite_migration`,
@@ -313,7 +328,7 @@ Planned crates: `axum`, `tokio`, `tower-http`, `rusqlite` (bundled), `rusqlite_m
 
 ### Phase 2 — server + minimal UI
 - [x] Decisions with undo/redo and pick; axum HTTP API (`kerpic serve`) with the UI embedded.
-- [ ] Svelte app: grid + loupe, keep/reject/undo, apply view.
+- [x] Svelte app: grid + loupe, keep/reject/pick/rating/undo, apply view, keyboard + touch buttons.
 - [x] Apply with journal, recovery, `--dry-run` and `--undo-last`; `proptest` crash tests.
 
 ### Phase 3 — comparison

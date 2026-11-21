@@ -1,0 +1,159 @@
+// Typed client for the kerpic HTTP API (ARCHITECTURE.md §11).
+
+export type DecisionState = 'undecided' | 'keep' | 'reject';
+export type RootKind = 'inbox' | 'library' | 'trash';
+export type GroupKind = 'duplicate' | 'burst' | 'similar';
+export type TimeSource = 'metadata' | 'filename' | 'mtime';
+export type StateFilter = DecisionState | 'all';
+export type LocationFilter = 'active' | RootKind | 'all';
+
+export interface GroupRef {
+  id: number;
+  kind: GroupKind;
+  size: number;
+}
+
+export interface Asset {
+  id: number;
+  taken_at: number | null;
+  tz_offset_min: number | null;
+  taken_at_source: TimeSource | null;
+  width: number | null;
+  height: number | null;
+  camera: string | null;
+  location: RootKind;
+  path: string;
+  format: string;
+  hash: string;
+  state: DecisionState;
+  picked: boolean;
+  rating: number | null;
+  motion_photo: boolean;
+  ultra_hdr: boolean;
+  duration_ms: number | null;
+  error: string | null;
+  files: number;
+  groups: GroupRef[];
+}
+
+export interface FileInfo {
+  id: number;
+  role: 'primary' | 'raw' | 'video' | 'sidecar';
+  location: RootKind;
+  path: string;
+  size: number;
+  format: string;
+  state: 'present' | 'missing';
+  error: string | null;
+}
+
+export interface AssetDetail extends Asset {
+  lat: number | null;
+  lon: number | null;
+  file_list: FileInfo[];
+}
+
+export interface Page {
+  items: Asset[];
+  next: string | null;
+}
+
+export interface PendingApply {
+  keep_assets: number;
+  keep_bytes: number;
+  reject_assets: number;
+  reject_bytes: number;
+}
+
+export interface Summary {
+  undecided: number;
+  keep: number;
+  reject: number;
+  inbox: number;
+  library: number;
+  trash: number;
+  duplicate_groups: number;
+  burst_groups: number;
+  pending: PendingApply;
+  undoable_apply: number | null;
+}
+
+export interface Decision {
+  asset: number;
+  state: DecisionState;
+  picked: boolean;
+  rating: number | null;
+}
+
+export interface BatchResponse {
+  batch: number | null;
+  decisions: Decision[];
+}
+
+export interface Change {
+  asset: number;
+  state?: DecisionState;
+  picked?: boolean;
+  /** 1–5, or 0 to clear. */
+  rating?: number;
+}
+
+export interface PlanView extends PendingApply {
+  ops: { asset: number; from: string; to: string }[];
+  undoable_apply: number | null;
+}
+
+export interface ApplyResult {
+  apply_id: number;
+  done: number;
+  failed: { path: string; error: string }[];
+}
+
+export interface ScanResult {
+  files_seen: number;
+  new: number;
+  changed: number;
+  moved: number;
+  missing: number;
+  rendered: number;
+  errors: { path: string; error: string }[];
+  elapsed_ms: number;
+}
+
+async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
+  const response = await fetch(path, {
+    method,
+    headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await response.text();
+  const data: unknown = text ? JSON.parse(text) : null;
+  if (!response.ok) {
+    const message =
+      data && typeof data === 'object' && 'error' in data ? String(data.error) : `${response.status} ${response.statusText}`;
+    throw new Error(message);
+  }
+  return data as T;
+}
+
+export const api = {
+  summary: () => request<Summary>('GET', '/api/summary'),
+  assets: (state: StateFilter, location: LocationFilter, after: string | null, limit = 200) => {
+    const q = new URLSearchParams({ state, location, limit: String(limit) });
+    if (after) q.set('after', after);
+    return request<Page>('GET', `/api/assets?${q}`);
+  },
+  asset: (id: number) => request<AssetDetail>('GET', `/api/assets/${id}`),
+  decide: (changes: Change[]) => request<BatchResponse>('POST', '/api/decisions', { changes }),
+  pick: (group: number, asset: number) => request<BatchResponse>('POST', `/api/groups/${group}/pick`, { asset }),
+  undo: () => request<BatchResponse>('POST', '/api/undo', {}),
+  redo: () => request<BatchResponse>('POST', '/api/redo', {}),
+  plan: () => request<PlanView>('GET', '/api/apply/plan'),
+  apply: () => request<ApplyResult>('POST', '/api/apply', {}),
+  undoApply: () => request<ApplyResult | null>('POST', '/api/apply/undo', {}),
+  scan: () => request<ScanResult>('POST', '/api/scan', {}),
+};
+
+export const thumbUrl = (a: Asset) => `/api/thumb/${a.hash}`;
+export const previewUrl = (a: Asset) => `/api/preview/${a.hash}`;
+export const originalUrl = (a: Asset) => `/api/assets/${a.id}/original`;

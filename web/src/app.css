@@ -1,0 +1,124 @@
+:root {
+  --bg: #f6f6f4;
+  --surface: #ffffff;
+  --surface-2: #ececea;
+  --text: #1c1c1a;
+  --muted: #6b6b66;
+  --border: #d9d9d5;
+  --accent: #2f6f4f;
+  --accent-text: #ffffff;
+  --keep: #23864f;
+  --reject: #c2402f;
+  --focus: #2f7ae5;
+  --stage: #101010;
+  --radius: 10px;
+  --header-h: 56px;
+  --shadow: 0 6px 24px rgb(0 0 0 / 0.18);
+  color-scheme: light dark;
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  font-size: 15px;
+  line-height: 1.4;
+  color: var(--text);
+  background: var(--bg);
+  -webkit-text-size-adjust: 100%;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #151514;
+    --surface: #1f1f1d;
+    --surface-2: #2a2a27;
+    --text: #ececea;
+    --muted: #a0a09a;
+    --border: #3a3a36;
+    --accent: #4c9f72;
+    --keep: #3fb26f;
+    --reject: #e5604c;
+    --focus: #6aa7ff;
+    --shadow: 0 6px 24px rgb(0 0 0 / 0.5);
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  min-height: 100%;
+  background: var(--bg);
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+button:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* Shared button look. */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4em;
+  min-height: 40px;
+  padding: 0 0.9em;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  white-space: nowrap;
+}
+/* Only real pointers hover; on touch screens :hover sticks after a tap. */
+@media (hover: hover) {
+  .btn:hover:not(:disabled) {
+    background: var(--surface-2);
+  }
+}
+.btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+.btn.keep {
+  border-color: var(--keep);
+  color: var(--keep);
+}
+.btn.reject {
+  border-color: var(--reject);
+  color: var(--reject);
+}
+.btn.keep.on {
+  background: var(--keep);
+  color: #fff;
+}
+.btn.reject.on {
+  background: var(--reject);
+  color: #fff;
+}
+
+kbd {
+  display: inline-block;
+  min-width: 1.6em;
+  padding: 0.05em 0.4em;
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  background: var(--surface-2);
+  font: 0.85em ui-monospace, SFMono-Regular, Menlo, monospace;
+  text-align: center;
+}
+
+.muted {
+  color: var(--muted);
+}

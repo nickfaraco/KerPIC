@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "kerpic",
+      "runtimeExecutable": "./target/release/kerpic",
+      "runtimeArgs": ["--home", "dev-home", "serve", "--addr", "127.0.0.1:7777"],
+      "port": 7777
+    }
+  ]
+}

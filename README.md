@@ -11,7 +11,8 @@ Design and roadmap: [ARCHITECTURE.md](ARCHITECTURE.md).
 - Phase 0: `kerpic probe` works (metadata, hash, preview/thumbnail build, timings).
 - Phase 1: done. `kerpic init`, `kerpic scan` (index, pairing, previews) and
   `kerpic groups` (duplicates, bursts) work.
-- Phase 2 (in progress): `kerpic apply` and the HTTP API (`kerpic serve`) work. The web UI is next.
+- Phase 2: done. `kerpic serve` runs the web UI (grid, loupe, keep/reject, undo, apply), backed
+  by the HTTP API and the crash-safe `kerpic apply`.
 
 ## Development
 
@@ -37,6 +38,20 @@ Each scan also rebuilds duplicate and burst groups. To look at them:
 cargo run --release -- --home ~/Photos groups                    # both kinds, 20 groups each
 cargo run --release -- --home ~/Photos groups --kind burst --limit 50
 ```
+
+### Using the web UI
+
+```bash
+(cd web && npm install && npm run build)                  # once, and after UI changes
+cargo build --release                                     # embeds web/dist in the binary
+./target/release/kerpic --home ~/Photos serve             # open http://127.0.0.1:7777
+```
+
+Press `?` in the UI for the keyboard shortcuts. Without a UI build, `serve` shows a page
+explaining how to build it, and the API still works.
+
+UI development with hot reload: run `kerpic serve` and, in `web/`, `npm run dev`. Vite
+forwards `/api` to port 7777. Type-check with `npm run check`.
 
 ### Serving the API
 
@@ -93,4 +108,4 @@ The `raw` feature (camera RAW previews via `rawler`, LGPL-2.1) is pure Rust and 
 | `crates/media` | format detection, EXIF, decoding, thumbnails |
 | `crates/index` | the scan pipeline (walk, reconcile, pair, parallel hashing/rendering) |
 | `crates/server` | the `kerpic` binary: CLI now, HTTP server + embedded UI in Phase 2 |
-| `web/` | Svelte PWA (Phase 2) |
+| `web/` | Svelte 5 + Vite UI (`src/lib`: API client, state, keymap; `src/components`: views) |
