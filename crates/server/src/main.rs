@@ -69,11 +69,21 @@ enum Command {
     /// Start the web UI and API.
     Serve {
         /// Address to listen on. Use 0.0.0.0:7777 to allow other devices (no login yet!).
-        #[arg(long, default_value = "127.0.0.1:7777")]
+        #[arg(long, env = "KERPIC_ADDR", default_value = "127.0.0.1:7777")]
         addr: String,
         /// Disk budget for full-resolution zoom renders of HEIC/RAW photos, in MB.
-        #[arg(long, default_value_t = 2048)]
+        #[arg(long, env = "KERPIC_FULL_CACHE_MB", default_value_t = 2048)]
         full_cache_mb: u64,
+        /// Worker threads for scans started from the UI (default: one per CPU).
+        #[arg(long, env = "KERPIC_JOBS")]
+        jobs: Option<usize>,
+        /// Create the home first if it doesn't exist (for containers).
+        #[arg(long, env = "KERPIC_INIT")]
+        init: bool,
+        /// Access is already restricted by what is in front of kerpic (e.g. a Tailscale
+        /// sidecar): don't warn about listening on a non-loopback address.
+        #[arg(long, env = "KERPIC_TRUSTED_NETWORK")]
+        trusted_network: bool,
     },
 }
 
@@ -116,9 +126,26 @@ fn main() -> Result<()> {
         Command::Serve {
             addr,
             full_cache_mb,
+            jobs,
+            init,
+            trusted_network,
         } => {
+            if init && !Layout::exists(&cli.home) {
+                layout
+                    .init()
+                    .with_context(|| format!("initializing {}", cli.home.display()))?;
+                println!("Initialized kerpic home in {}", cli.home.display());
+            }
             require_home(&cli.home)?;
-            serve::run(layout, &addr, full_cache_mb)?;
+            serve::run(
+                layout,
+                &serve::Options {
+                    addr,
+                    full_cache_mb,
+                    scan_jobs: jobs,
+                    trusted_network,
+                },
+            )?;
         }
     }
     Ok(())

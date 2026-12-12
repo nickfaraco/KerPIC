@@ -23,10 +23,22 @@ pub struct AppState {
     pub jobs: tokio::sync::Mutex<()>,
     /// Size limit of `cache/full/` (full-resolution zoom renders), in bytes.
     pub full_cache_bytes: u64,
+    /// Worker threads for scans started from the API; `None` = one per CPU.
+    pub scan_jobs: Option<usize>,
+}
+
+/// Settings of `kerpic serve`.
+pub struct Options {
+    pub addr: String,
+    pub full_cache_mb: u64,
+    pub scan_jobs: Option<usize>,
+    /// Don't warn about a non-loopback address: something in front restricts access.
+    pub trusted_network: bool,
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
+        .route("/api/health", get(api::health))
         .route("/api/summary", get(api::summary))
         .route("/api/assets", get(api::list_assets))
         .route("/api/assets/{id}", get(api::asset_detail))
@@ -50,10 +62,11 @@ pub fn router(state: Arc<AppState>) -> Router {
         .with_state(state)
 }
 
-pub fn run(layout: Layout, addr: &str, full_cache_mb: u64) -> Result<()> {
-    let addr: SocketAddr = addr
+pub fn run(layout: Layout, opts: &Options) -> Result<()> {
+    let addr: SocketAddr = opts
+        .addr
         .parse()
-        .with_context(|| format!("invalid address {addr:?}"))?;
+        .with_context(|| format!("invalid address {:?}", opts.addr))?;
     let db = layout.db();
     let mut conn =
         kerpic_core::db::open(&db).with_context(|| format!("opening {}", db.display()))?;
@@ -68,7 +81,8 @@ pub fn run(layout: Layout, addr: &str, full_cache_mb: u64) -> Result<()> {
         layout,
         db: Mutex::new(conn),
         jobs: tokio::sync::Mutex::new(()),
-        full_cache_bytes: full_cache_mb * 1024 * 1024,
+        full_cache_bytes: opts.full_cache_mb * 1024 * 1024,
+        scan_jobs: opts.scan_jobs,
     });
 
     let runtime = tokio::runtime::Runtime::new()?;
@@ -81,17 +95,38 @@ pub fn run(layout: Layout, addr: &str, full_cache_mb: u64) -> Result<()> {
         } else {
             println!("kerpic is running at http://{addr} (Ctrl-C to stop)");
         }
-        if !addr.ip().is_loopback() {
+        if !addr.ip().is_loopback() && !opts.trusted_network {
             eprintln!(
                 "warning: there is no login yet. Anyone who can reach this address can see your photos \
                  and change your decisions. Use it only on a network you trust (e.g. Tailscale)."
             );
         }
         axum::serve(listener, router(state))
-            .with_graceful_shutdown(async {
-                let _ = tokio::signal::ctrl_c().await;
-            })
+            .with_graceful_shutdown(shutdown_signal())
             .await?;
         Ok(())
     })
+}
+
+/// Ctrl-C, or SIGTERM (`docker stop`; as PID 1, kerpic would otherwise ignore it).
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let term = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut s) => {
+                s.recv().await;
+            }
+            Err(_) => std::future::pending().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let term = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = term => {}
+    }
+    println!("Shutting down: finishing requests in progress");
 }

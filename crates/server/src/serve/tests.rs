@@ -61,6 +61,7 @@ fn home(names: &[&str], copies: &[(&str, &str)]) -> Home {
         db: Mutex::new(conn),
         jobs: tokio::sync::Mutex::new(()),
         full_cache_bytes: 64 * 1024 * 1024,
+        scan_jobs: Some(2),
     });
     Home {
         dir,
@@ -130,6 +131,14 @@ fn ids(page: &Value) -> Vec<i64> {
         .iter()
         .map(|a| a["id"].as_i64().unwrap())
         .collect()
+}
+
+#[tokio::test]
+async fn health_answers() {
+    let h = home(&[], &[]);
+    let r = get(&h, "/api/health").await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.json()["ok"], true);
 }
 
 #[tokio::test]

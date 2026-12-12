@@ -105,6 +105,11 @@ where
     .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
 }
 
+/// Liveness check for monitors: answers without touching the database.
+pub async fn health() -> Json<serde_json::Value> {
+    Json(json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") }))
+}
+
 pub async fn not_found() -> ApiError {
     ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint")
 }
@@ -512,8 +517,11 @@ pub async fn undo_apply(State(state): Shared) -> ApiResult<Option<ApplyResult>> 
 }
 
 pub async fn scan(State(state): Shared) -> ApiResult<serde_json::Value> {
-    exclusive_job(&state, |conn, layout| {
-        let r = kerpic_index::scan(conn, layout, &kerpic_index::ScanOptions::default(), |_| {})?;
+    let opts = kerpic_index::ScanOptions {
+        jobs: state.scan_jobs,
+    };
+    exclusive_job(&state, move |conn, layout| {
+        let r = kerpic_index::scan(conn, layout, &opts, |_| {})?;
         Ok(json!({
             "files_seen": r.files_seen,
             "unchanged": r.unchanged,

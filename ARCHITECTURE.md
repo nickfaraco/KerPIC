@@ -48,7 +48,8 @@ One Rust binary, `kerpic`, contains the indexer, the thumbnailer, the HTTP API a
 web UI (embedded with `rust-embed`).
 
 - **Local:** `kerpic serve` on any laptop → open `http://localhost:7777`.
-- **Server/NAS:** run as a service; reach it from phone/iPad/PC over LAN or Tailscale.
+- **Server/NAS:** run as a service, e.g. the `Dockerfile` image (home in `/data`, settings
+  as `KERPIC_*` variables) behind a Tailscale sidecar; reach it from phone/iPad/PC over Tailscale.
 - **Client:** a Svelte PWA, installable on any device. All state is server-side, so a
   session started on the PC can be continued on the tablet.
 - **Auth:** none on `localhost`; for remote access rely on Tailscale first, add a
@@ -333,6 +334,7 @@ runs on blocking threads; JSON is gzip-compressed). Errors are `{"error": "…"}
 
 | Method | Path | Returns |
 |---|---|---|
+| GET | `/api/health` | `{ok, version}` without touching the database, for monitors |
 | GET | `/api/summary` | decision and location counts, group counts, pending apply totals, `undoable_apply` |
 | GET | `/api/assets?state=&location=&after=&limit=` | `{items, next}`: assets in capture-time order (undated last). `state`: `undecided`/`keep`/`reject`/`all`; `location`: `active` (default: inbox + library), `inbox`, `library`, `trash`, `all`; `after` = the previous page's `next` |
 | GET | `/api/assets/{id}` | the summary plus GPS and `file_list` |

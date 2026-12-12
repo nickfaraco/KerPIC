@@ -86,6 +86,44 @@ Only your own tailnet devices can reach it. Stop sharing with `tailscale serve -
 - **Photo:** swipe ←/→ to move, ↑ to reject, ↓ to keep; pinch or double-tap to zoom, drag to pan when zoomed.
 - **Compare:** pinch to zoom all panes together, swipe ←/→ through the group.
 
+### Running it as a container
+
+The `Dockerfile` builds the UI and the binary and ships them with libheif (HEIC/AVIF)
+and a minimal ffmpeg built for video thumbnails (MP4/MOV), so the host needs only Docker. No registry is involved: build where you run it,
+tagged by version so you can go back to a previous one.
+
+```bash
+docker build -t kerpic:$(git describe --tags --always) .
+docker build --target test .                       # web checks, clippy and all tests
+```
+
+The image serves on `0.0.0.0:7777` with its home in `/data`, created on first start. Mount
+the whole home as one volume: inbox, library and trash must share a filesystem for Apply's
+atomic moves. Run it as the user that should own the photos, and publish the port on
+loopback only.
+
+```bash
+docker run -d --name kerpic --user 1000:100 -v ~/Photos:/data \
+  -p 127.0.0.1:7777:7777 -e KERPIC_JOBS=4 kerpic:<tag>
+docker exec kerpic kerpic scan                     # or use Rescan in the UI
+```
+
+Settings are environment variables (each is also a `serve` flag):
+
+| Variable | Default (image) | Meaning |
+|---|---|---|
+| `KERPIC_HOME` | `/data` | the kerpic home |
+| `KERPIC_ADDR` | `0.0.0.0:7777` | listen address |
+| `KERPIC_INIT` | `true` | create the home if missing |
+| `KERPIC_JOBS` | one per CPU | worker threads for scans started from the UI |
+| `KERPIC_FULL_CACHE_MB` | `2048` | disk budget for full-resolution zoom renders |
+| `KERPIC_TRUSTED_NETWORK` | `false` | `true` hides the "no login" warning when a proxy (e.g. a Tailscale sidecar) restricts access |
+
+`GET /api/health` answers `{"ok": true, "version": …}` for monitors. `docker stop` shuts
+it down cleanly once requests in progress finish. Docker kills it after 10 s, so allow
+more for long applies (`stop_grace_period: 2m` in compose). A killed apply is still
+recovered on the next start.
+
 ### Serving the API
 
 ```bash
