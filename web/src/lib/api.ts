@@ -1,5 +1,7 @@
 // Typed client for the kerpic HTTP API (ARCHITECTURE.md §11).
 
+import type { UploadOutcome } from './upload';
+
 export type DecisionState = 'undecided' | 'keep' | 'reject';
 export type RootKind = 'inbox' | 'library' | 'trash';
 export type GroupKind = 'duplicate' | 'burst' | 'similar';
@@ -173,7 +175,44 @@ export const api = {
   apply: () => request<ApplyResult>('POST', '/api/apply', {}),
   undoApply: () => request<ApplyResult | null>('POST', '/api/apply/undo', {}),
   scan: () => request<ScanResult>('POST', '/api/scan', {}),
+  /** Per file: already in the inbox/library under this name and size (skip it). */
+  uploadCheck: (files: { name: string; size: number }[]) =>
+    request<{ known: boolean[] }>('POST', '/api/upload/check', { files }).then((r) => r.known),
 };
+
+/**
+ * Upload one file into the inbox. XMLHttpRequest rather than fetch: fetch can't report
+ * upload progress. The file's mtime goes along (kerpic's last-resort capture time).
+ */
+export function uploadFile(file: File, onProgress: (sent: number) => void, signal: AbortSignal): Promise<UploadOutcome> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(new DOMException('aborted', 'AbortError'));
+    const xhr = new XMLHttpRequest();
+    const q = new URLSearchParams({ name: file.name, mtime: String(file.lastModified) });
+    xhr.open('POST', `/api/upload?${q}`);
+    xhr.setRequestHeader('content-type', 'application/octet-stream');
+    xhr.upload.onprogress = (e) => onProgress(e.loaded);
+    xhr.onload = () => {
+      let data: unknown = null;
+      try {
+        data = JSON.parse(xhr.responseText);
+      } catch {
+        // not JSON: reported by status below
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && data) resolve(data as UploadOutcome);
+      else
+        reject(
+          new Error(
+            data && typeof data === 'object' && 'error' in data ? String(data.error) : `${xhr.status} ${xhr.statusText}`,
+          ),
+        );
+    };
+    xhr.onerror = () => reject(new Error('connection lost'));
+    xhr.onabort = () => reject(new DOMException('aborted', 'AbortError'));
+    signal.addEventListener('abort', () => xhr.abort(), { once: true });
+    xhr.send(file);
+  });
+}
 
 export const thumbUrl = (a: Asset) => `/api/thumb/${a.hash}`;
 export const previewUrl = (a: Asset) => `/api/preview/${a.hash}`;

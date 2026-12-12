@@ -428,3 +428,88 @@ async fn full_resolution_and_group_detail() {
         StatusCode::NOT_FOUND
     );
 }
+
+async fn upload(h: &Home, name: &str, mtime: Option<i64>, bytes: Vec<u8>) -> Reply {
+    let mut uri = format!("/api/upload?name={name}");
+    if let Some(ms) = mtime {
+        uri.push_str(&format!("&mtime={ms}"));
+    }
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .body(Body::from(bytes))
+        .unwrap();
+    let response = h.app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let body = response.into_body().collect().await.unwrap().to_bytes().to_vec();
+    Reply { status, headers, body }
+}
+
+fn jpeg(h: &Home, seed: u8) -> Vec<u8> {
+    let path = h.dir.join(format!("gen-{seed}.jpg"));
+    RgbImage::from_fn(50, 40, |x, y| Rgb([seed, x as u8, y as u8])).save(&path).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    bytes
+}
+
+#[tokio::test]
+async fn uploads_land_in_the_inbox_once() {
+    let h = home(&["inbox/IMG_1.jpg"], &[]);
+    let day = chrono::Local::now().format("%Y-%m-%d").to_string();
+
+    // Content kerpic already has is not stored again, whatever its name.
+    let r = upload(&h, "copy.jpg", None, fs::read(h.dir.join("inbox/IMG_1.jpg")).unwrap()).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.json(), json!({"status": "duplicate", "path": "inbox/IMG_1.jpg"}));
+
+    // New content lands in uploads/<today>/ with the client's mtime.
+    let photo = jpeg(&h, 9);
+    let r = upload(&h, "DCIM/Camera/IMG_9.jpg", Some(1_700_000_000_000), photo.clone()).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", String::from_utf8_lossy(&r.body));
+    let path = format!("inbox/uploads/{day}/IMG_9.jpg");
+    assert_eq!(r.json(), json!({"status": "added", "path": path}));
+    let stored = h.dir.join(&path);
+    assert_eq!(fs::read(&stored).unwrap(), photo);
+    let mtime = fs::metadata(&stored).unwrap().modified().unwrap();
+    assert_eq!(mtime.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis(), 1_700_000_000_000);
+
+    // Sent again before a scan: the file already there is recognized.
+    let r = upload(&h, "IMG_9.jpg", None, photo.clone()).await;
+    assert_eq!(r.json(), json!({"status": "duplicate", "path": path}));
+    // Same name, other content: nothing is overwritten.
+    let r = upload(&h, "IMG_9.jpg", None, jpeg(&h, 10)).await;
+    assert_eq!(r.json()["path"], format!("inbox/uploads/{day}/IMG_9-1.jpg"));
+
+    // No temp files are left, and the scan skips their folder anyway.
+    let tmp = h.dir.join("inbox").join(super::upload::TMP_DIR);
+    assert_eq!(fs::read_dir(&tmp).unwrap().count(), 0);
+    let r = post(&h, "/api/scan", json!({})).await;
+    assert_eq!(r.json()["new"], 2);
+
+    let r = post(
+        &h,
+        "/api/upload/check",
+        json!({"files": [
+            {"name": "IMG_9.jpg", "size": photo.len()},
+            {"name": "IMG_9.jpg", "size": 1},
+            {"name": "IMG_404.jpg", "size": photo.len()},
+        ]}),
+    )
+    .await;
+    assert_eq!(r.json(), json!({"known": [true, false, false]}));
+}
+
+#[tokio::test]
+async fn uploads_are_refused_when_unusable() {
+    let h = home(&[], &[]);
+    let r = upload(&h, "notes.txt", None, b"hello".to_vec()).await;
+    assert_eq!(r.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    let r = upload(&h, ".hidden.jpg", None, jpeg(&h, 1)).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    let r = upload(&h, "empty.jpg", None, Vec::new()).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert!(!h.dir.join("inbox/uploads").exists());
+}

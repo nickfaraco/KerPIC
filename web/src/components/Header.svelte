@@ -1,6 +1,16 @@
 <script lang="ts">
   import { store } from '../lib/state.svelte';
   import type { LocationFilter, StateFilter } from '../lib/api';
+  import { ACCEPT } from '../lib/upload';
+
+  let picker = $state<HTMLInputElement>();
+
+  function onPicked() {
+    if (!picker) return;
+    const files = Array.from(picker.files ?? []);
+    picker.value = ''; // picking the same files again must fire change again
+    if (files.length > 0) void store.uploadFiles(files);
+  }
 
   const tabs: { value: StateFilter; label: string }[] = [
     { value: 'undecided', label: 'Undecided' },
@@ -60,6 +70,15 @@
   <div class="actions">
     <button class="btn icon" onclick={() => store.undo()} title="Undo (Ctrl/⌘+Z)" aria-label="Undo">↶</button>
     <button class="btn icon" onclick={() => store.redo()} title="Redo (Ctrl/⌘+Shift+Z)" aria-label="Redo">↷</button>
+    <input bind:this={picker} type="file" multiple accept={ACCEPT} onchange={onPicked} hidden />
+    <button
+      class="btn"
+      onclick={() => picker?.click()}
+      disabled={store.upload?.phase === 'checking' || store.upload?.phase === 'sending'}
+      title="Upload photos and videos into the inbox (or drop files on the page)"
+    >
+      Upload
+    </button>
     <button class="btn" onclick={() => store.scan()} disabled={store.busy !== null} title="Look for new, changed and moved files">
       Rescan
     </button>

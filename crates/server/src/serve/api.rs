@@ -31,7 +31,7 @@ pub struct ApiError {
 }
 
 impl ApiError {
-    fn new(status: StatusCode, message: impl Into<String>) -> Self {
+    pub(crate) fn new(status: StatusCode, message: impl Into<String>) -> Self {
         ApiError {
             status,
             message: message.into(),
@@ -64,7 +64,7 @@ impl From<kerpic_index::Error> for ApiError {
 }
 
 /// Run blocking database work on the shared connection, off the async threads.
-async fn with_db<T, F>(state: &Arc<AppState>, f: F) -> Result<T, ApiError>
+pub(crate) async fn with_db<T, F>(state: &Arc<AppState>, f: F) -> Result<T, ApiError>
 where
     T: Send + 'static,
     F: FnOnce(&mut Connection) -> kerpic_core::Result<T> + Send + 'static,

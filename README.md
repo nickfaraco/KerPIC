@@ -17,6 +17,7 @@ Design and roadmap: [ARCHITECTURE.md](ARCHITECTURE.md).
   - Sharpness and look-alike analysis, with "similar" groups and suggested best shots.
   - Stacks, a synchronized compare view and eliminate mode.
   - Full-resolution zoom, touch gestures, an installable app (PWA) and a virtualized grid.
+- Phase 4: started. Uploads from the browser (phone or PC) into the inbox.
 
 ## Development
 
@@ -33,6 +34,12 @@ cargo run --release -- --home ~/Photos init      # creates inbox/, library/, tra
 cp -R /path/to/phone/DCIM/Camera ~/Photos/inbox/
 cargo run --release -- --home ~/Photos scan      # re-run any time; only changes are processed
 ```
+
+Or, with `kerpic serve` running, press **Upload** in the UI (or drop files on the page).
+Uploads go to `inbox/uploads/<date>/`; files kerpic already has are skipped, and a rescan
+follows. From a phone's photo picker you may not get exact originals: iOS can convert
+HEIC to JPEG and leaves out the video part of Live Photos, and Android's picker can remove
+GPS. To move a whole camera roll losslessly, copy or sync the folder into `inbox/`.
 
 `--jobs N` limits worker threads (default: one per CPU). `KERPIC_HOME` can replace `--home`.
 

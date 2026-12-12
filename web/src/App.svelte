@@ -8,13 +8,50 @@
   import Compare from './components/Compare.svelte';
   import ApplyView from './components/ApplyView.svelte';
   import Help from './components/Help.svelte';
+  import UploadPanel from './components/UploadPanel.svelte';
 
   onMount(() => {
     void store.reload();
   });
+
+  const uploading = $derived(store.upload?.phase === 'checking' || store.upload?.phase === 'sending');
+  let dropping = $state(false);
+
+  const hasFiles = (e: DragEvent) => e.dataTransfer?.types.includes('Files') ?? false;
+
+  function onDragOver(e: DragEvent) {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dropping = true;
+  }
+
+  function onDrop(e: DragEvent) {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dropping = false;
+    // Dropped folders come through as entries without a supported extension and are left out.
+    const files = Array.from(e.dataTransfer?.files ?? []);
+    if (files.length > 0) void store.uploadFiles(files);
+  }
+
+  function onBeforeUnload(e: BeforeUnloadEvent) {
+    if (uploading) e.preventDefault();
+  }
 </script>
 
-<svelte:window onkeydown={handleKey} />
+<svelte:window
+  onkeydown={handleKey}
+  ondragover={onDragOver}
+  ondragleave={(e) => {
+    if (e.relatedTarget === null) dropping = false;
+  }}
+  ondrop={onDrop}
+  onbeforeunload={onBeforeUnload}
+/>
+
+{#if dropping}
+  <div class="dropzone" aria-hidden="true">Drop photos and videos to upload them to the inbox</div>
+{/if}
 
 <Header />
 <main>
@@ -35,10 +72,16 @@
   <Help />
 {/if}
 
+{#if store.upload}
+  <UploadPanel run={store.upload} />
+{/if}
+
 {#if store.busy}
-  <div class="toast" role="status">{store.busy}</div>
+  <div class="toast" class:raised={store.upload !== null} role="status">{store.busy}</div>
 {:else if store.message}
-  <div class="toast" class:error={store.message.error} role="status">{store.message.text}</div>
+  <div class="toast" class:raised={store.upload !== null} class:error={store.message.error} role="status">
+    {store.message.text}
+  </div>
 {/if}
 
 <style>
@@ -64,5 +107,23 @@
   .toast.error {
     background: var(--reject);
     color: #fff;
+  }
+  /* Above the upload panel. */
+  .toast.raised {
+    bottom: calc(200px + env(safe-area-inset-bottom));
+  }
+  .dropzone {
+    position: fixed;
+    z-index: 60;
+    inset: 12px;
+    display: grid;
+    place-items: center;
+    border: 3px dashed var(--accent);
+    border-radius: var(--radius);
+    background: color-mix(in srgb, var(--bg) 85%, transparent);
+    color: var(--accent);
+    font-size: 1.2rem;
+    font-weight: 600;
+    pointer-events: none;
   }
 </style>

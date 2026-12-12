@@ -13,6 +13,7 @@ use tower_http::compression::CompressionLayer;
 mod api;
 #[cfg(test)]
 mod tests;
+mod upload;
 mod web;
 
 pub struct AppState {
@@ -56,6 +57,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/apply", post(api::run_apply))
         .route("/api/apply/undo", post(api::undo_apply))
         .route("/api/scan", post(api::scan))
+        .route("/api/upload", post(upload::upload))
+        .route("/api/upload/check", post(upload::check))
         .route("/api/{*rest}", any(api::not_found))
         .fallback(web::static_handler)
         .layer(CompressionLayer::new())
@@ -77,6 +80,7 @@ pub fn run(layout: Layout, opts: &Options) -> Result<()> {
             recovered.finished, recovered.rolled_back, recovered.failed
         );
     }
+    upload::clear_leftovers(&layout.root(kerpic_core::model::RootKind::Inbox));
     let state = Arc::new(AppState {
         layout,
         db: Mutex::new(conn),

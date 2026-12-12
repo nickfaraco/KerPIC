@@ -250,6 +250,15 @@ One keymap table (`src/lib/keys.ts`) drives both the key handler and the `?` ove
   prefetched. It is always dark. On narrow screens the details become a sheet above the toolbar.
 - **Apply**: totals, moves grouped by destination folder, a confirm dialog, the result,
   and Undo last apply.
+- **Upload** (Phase 4): the header's Upload button (a file picker) or dropping files on the
+  page. Unsupported extensions are left out, files already in kerpic under the same name
+  and size are skipped (`/api/upload/check`), and the rest go three at a time over
+  XMLHttpRequest (for byte progress), each with its `lastModified` as mtime. A panel shows
+  progress, counts and errors and can cancel; a screen wake lock keeps phones awake, and
+  leaving the page asks first. A rescan follows when anything was added (`src/lib/upload.ts`).
+  - Phone pickers don't always give originals: `accept` lists HEIC so iOS doesn't convert
+    to JPEG, but Live Photos arrive without their video, and Android's photo picker can
+    strip GPS. A file sync into `inbox/` stays the lossless route for whole camera rolls.
 - **Stacks** (Phase 3): the grid collapses each similar group (or else burst group) into
   one tile, using the suggested best as cover. A "❏ 6" badge shows the size and a
   "decided/loaded" counter shows progress. `S` or the header button toggles stacks.
@@ -349,6 +358,14 @@ runs on blocking threads; JSON is gzip-compressed). Errors are `{"error": "…"}
 | GET | `/api/apply/plan` | totals, `ops: [{asset, from, to}]`, `undoable_apply` |
 | POST | `/api/apply`, `/api/apply/undo` | `{apply_id, done, failed}` (undo: `null` when nothing to undo) |
 | POST | `/api/scan` | scan summary |
+| POST | `/api/upload?name=&mtime=` | raw file body → `201 {status: "added", path}` or `200 {status: "duplicate", path}` (`415` unsupported format, `400` bad name or empty) |
+| POST | `/api/upload/check` | `{files: [{name, size}]}` → `{known: [bool]}`: already in inbox/library under that name and size |
+
+Uploads (`serve/upload.rs`) stream into `inbox/.uploads-tmp/` (hidden, so scans skip it;
+emptied at startup) while hashing, then are hard-linked into `inbox/uploads/<upload date>/`
+under the first free name (Apply's `-1`, `-2` rule): no partial files, no overwrites.
+Content already present in the inbox or library is a duplicate and isn't stored, nor is a
+re-sent file found at its own name before the next scan. Nothing is indexed until a scan.
 
 Scan and apply run on their own connection, one at a time (`409` if one is already running).
 Without authentication, `--addr` other than loopback prints a warning. Later: SSE progress
@@ -407,7 +424,8 @@ Planned crates: `axum`, `tokio`, `tower-http`, `rusqlite` (bundled), `rusqlite_m
       virtualized grid, preview prefetching.
 
 ### Phase 4 — organizing & import
-- [ ] Upload from the phone's browser straight into `inbox/`; watch `inbox/` (`notify`).
+- [x] Upload from the browser (phone or PC) straight into `inbox/`, skipping what kerpic has.
+- [ ] Watch `inbox/` (`notify`) so new files are scanned without pressing Rescan.
 - [ ] Tags/albums, map view, XMP sidecar export (reject = rating −1).
 - [ ] Backup hooks (restic / rclone).
 

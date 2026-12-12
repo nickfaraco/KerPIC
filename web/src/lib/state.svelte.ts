@@ -3,6 +3,7 @@
 import {
   api,
   previewUrl,
+  uploadFile,
   type Asset,
   type BatchResponse,
   type Change,
@@ -13,6 +14,7 @@ import {
   type Summary,
 } from './api';
 import { buildTiles, tileOf } from './stacks';
+import { emptyProgress, isSupported, runQueue, type Progress } from './upload';
 import { FIT, toggleActualSize, zoomAt, type Size, type ZoomView } from './zoom';
 import { stackGroup } from './stacks';
 
@@ -30,6 +32,16 @@ export interface CompareState {
   pane: Size;
   /** Where to go back to. */
   from: View;
+}
+
+export interface UploadRun {
+  /** checking: asking which files kerpic already has; sending; then done or cancelled. */
+  phase: 'checking' | 'sending' | 'done' | 'cancelled';
+  progress: Progress;
+  /** Not sent: already in kerpic under the same name and size. */
+  skipped: number;
+  /** Not sent: not a photo or video format kerpic reads. */
+  unsupported: number;
 }
 
 const PAGE_SIZE = 200;
@@ -56,6 +68,9 @@ class Store {
   /** A long-running action in progress ("Scanning…"). */
   busy = $state<string | null>(null);
   message = $state<{ text: string; error: boolean } | null>(null);
+  /** The current or last upload (null once dismissed). */
+  upload = $state<UploadRun | null>(null);
+  #uploadAbort: AbortController | null = null;
 
   current = $derived(this.assets[this.index] ?? null);
   tiles = $derived(buildTiles(this.assets, this.stacked));
@@ -390,6 +405,70 @@ class Store {
       this.busy = null;
     }
     await this.reload();
+  }
+
+  /**
+   * Upload files into the inbox: drop unsupported ones, skip those already in kerpic
+   * (same name and size), send the rest, then rescan so they show up.
+   */
+  async uploadFiles(list: File[]) {
+    if (this.upload && (this.upload.phase === 'checking' || this.upload.phase === 'sending')) {
+      this.notify('An upload is already running', true);
+      return;
+    }
+    const supported = list.filter((f) => isSupported(f.name));
+    const run: UploadRun = {
+      phase: 'checking',
+      progress: emptyProgress(supported),
+      skipped: 0,
+      unsupported: list.length - supported.length,
+    };
+    this.upload = run;
+    const abort = new AbortController();
+    this.#uploadAbort = abort;
+
+    let toSend = supported;
+    try {
+      const known: boolean[] = [];
+      for (let i = 0; i < supported.length; i += 1000) {
+        const chunk = supported.slice(i, i + 1000);
+        known.push(...(await api.uploadCheck(chunk.map((f) => ({ name: f.name, size: f.size })))));
+      }
+      toSend = supported.filter((_, i) => !known[i]);
+    } catch {
+      // Can't check: send everything; the server still refuses content it already has.
+    }
+    if (abort.signal.aborted) {
+      this.upload = { ...run, phase: 'cancelled' };
+      return;
+    }
+
+    const wakeLock = await navigator.wakeLock?.request('screen').catch(() => null);
+    this.upload = { ...run, phase: 'sending', skipped: supported.length - toSend.length, progress: emptyProgress(toSend) };
+    const progress = await runQueue(toSend, uploadFile, {
+      concurrency: 3,
+      signal: abort.signal,
+      onProgress: (p) => {
+        if (this.upload) this.upload = { ...this.upload, progress: p };
+      },
+    });
+    void wakeLock?.release().catch(() => {});
+    this.#uploadAbort = null;
+    this.upload = { ...this.upload!, progress, phase: abort.signal.aborted ? 'cancelled' : 'done' };
+
+    if (progress.added > 0) {
+      if (this.busy) this.notify(`${progress.added} uploaded. Rescan when ${this.busy.toLowerCase()} is done.`);
+      else await this.scan();
+    }
+  }
+
+  cancelUpload() {
+    this.#uploadAbort?.abort();
+  }
+
+  /** Hide a finished upload's summary. */
+  dismissUpload() {
+    if (this.upload && this.upload.phase !== 'checking' && this.upload.phase !== 'sending') this.upload = null;
   }
 
   /** Warm the browser cache with the previews around the selection. */

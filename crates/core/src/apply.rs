@@ -203,8 +203,9 @@ fn file_name(rel_path: &str) -> &str {
     rel_path.rsplit_once('/').map_or(rel_path, |(_, name)| name)
 }
 
-/// `dir/IMG_1.DNG.xmp` with n = 2 → `dir/IMG_1-2.DNG.xmp`; n = 0 leaves it unchanged.
-fn with_suffix(rel_path: &str, n: usize) -> String {
+/// The no-overwrite name rule, also used by uploads: `dir/IMG_1.DNG.xmp` with n = 2 →
+/// `dir/IMG_1-2.DNG.xmp`; n = 0 leaves it unchanged.
+pub fn with_suffix(rel_path: &str, n: usize) -> String {
     if n == 0 {
         return rel_path.to_owned();
     }

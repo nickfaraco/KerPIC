@@ -9,7 +9,8 @@ use serde::Serialize;
 
 use crate::apply;
 use crate::model::{
-    AssetId, DecisionState, FileId, FileRole, FileState, GroupKind, RootKind, TimeSource, hash_hex,
+    AssetId, ContentHash, DecisionState, FileId, FileRole, FileState, GroupKind, RootKind,
+    TimeSource, hash_hex,
 };
 use crate::{Error, Result};
 
@@ -614,6 +615,55 @@ pub fn plan_view(conn: &Connection) -> Result<PlanView> {
     })
 }
 
+/// A present file in `inbox/` or `library/` (what uploads are checked against; the trash
+/// isn't scanned, so its rows may be stale).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct KnownFile {
+    pub asset: AssetId,
+    /// `inbox/…` or `library/…`.
+    pub path: String,
+}
+
+const ACTIVE_FILES: &str = "FROM files f JOIN roots r ON r.id = f.root_id
+     WHERE f.state = 'present' AND r.kind IN ('inbox', 'library')";
+
+/// A present inbox/library file with exactly this content, if any.
+pub fn find_by_hash(conn: &Connection, hash: &ContentHash) -> Result<Option<KnownFile>> {
+    Ok(conn
+        .query_row(
+            &format!(
+                "SELECT f.asset_id, r.kind, f.rel_path {ACTIVE_FILES} AND f.content_hash = ?1
+                 ORDER BY r.kind = 'library' DESC, f.id LIMIT 1"
+            ),
+            params![&hash[..]],
+            |row| {
+                Ok(KnownFile {
+                    asset: AssetId(row.get(0)?),
+                    path: format!("{}/{}", row.get::<_, String>(1)?, row.get::<_, String>(2)?),
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// For each `(file name, size)`, whether a present inbox/library file has that name (in
+/// any folder, ignoring case) and size. Lets a client skip uploading what is already here.
+pub fn known_names(conn: &Connection, files: &[(String, u64)]) -> Result<Vec<bool>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT 1 {ACTIVE_FILES} AND f.size = ?2
+           AND (lower(f.rel_path) = lower(?1)
+                OR lower(substr(f.rel_path, -length(?1) - 1)) = '/' || lower(?1))
+         LIMIT 1"
+    ))?;
+    files
+        .iter()
+        .map(|(name, size)| {
+            let size = i64::try_from(*size).unwrap_or(i64::MAX);
+            Ok(stmt.exists(params![name, size])?)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -780,5 +830,39 @@ mod tests {
         assert_eq!(c.to_string(), "123.45");
         assert!("nope".parse::<Cursor>().is_err());
         assert_eq!("library".parse::<Location>().unwrap(), Location::Library);
+    }
+
+    #[test]
+    fn known_files_for_uploads() {
+        let conn = setup();
+        let a = add(&conn, 1, "DCIM/IMG_1.jpg", None);
+        let b = add(&conn, 2, "2026/2026-12-01/IMG_2.JPG", None);
+        let t = add(&conn, 3, "2026-12-02/inbox/IMG_3.jpg", None);
+        let gone = add(&conn, 1, "IMG_4.jpg", None);
+        conn.execute("UPDATE files SET state = 'missing' WHERE asset_id = ?1", [gone.0])
+            .unwrap();
+
+        let found = find_by_hash(&conn, &[b.0 as u8; 32]).unwrap().unwrap();
+        assert_eq!(found, KnownFile { asset: b, path: "library/2026/2026-12-01/IMG_2.JPG".into() });
+        assert_eq!(find_by_hash(&conn, &[a.0 as u8; 32]).unwrap().unwrap().path, "inbox/DCIM/IMG_1.jpg");
+        // Trash and missing files don't count.
+        assert_eq!(find_by_hash(&conn, &[t.0 as u8; 32]).unwrap(), None);
+        assert_eq!(find_by_hash(&conn, &[gone.0 as u8; 32]).unwrap(), None);
+
+        let names = |v: &[(&str, u64)]| {
+            known_names(&conn, &v.iter().map(|(n, s)| (n.to_string(), *s)).collect::<Vec<_>>()).unwrap()
+        };
+        assert_eq!(
+            names(&[
+                ("img_1.jpg", 1),  // other case, in a folder
+                ("IMG_2.jpg", 1),  // library
+                ("IMG_1.jpg", 2),  // other size
+                ("MG_1.jpg", 1),   // only a suffix of the name
+                ("IMG_3.jpg", 1),  // trash
+                ("IMG_4.jpg", 1),  // missing
+                ("%.jpg", 1),      // no LIKE wildcards
+            ]),
+            [true, true, false, false, false, false, false]
+        );
     }
 }

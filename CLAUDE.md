@@ -54,7 +54,7 @@ Crate dependency direction: `kerpic-core` ← `kerpic-media` (independent) ← `
 - **`crates/core`**: domain model, SQLite (rusqlite bundled), grouping, decisions/undo, Apply journal, API read models (`query.rs`). No HTTP and no image decoding, by design (meant to be reusable by a future Tauri app). Migrations are `crates/core/migrations/*.sql`, listed in `db.rs`: **never edit a released migration — add a new numbered one** and register it in `MIGRATIONS`.
 - **`crates/media`**: format detection, EXIF (`nom-exif`), decoding (features `heic` → libheif-rs, `raw` → rawler), thumbnails/previews, BLAKE3 hashing, `analysis.rs` (64-bit dHash `phash` + Laplacian-variance `blur_score`).
 - **`crates/index`**: the scan pipeline — walk → classify vs. DB by `(size, mtime)` → parallel hash of new/changed files → match moves by hash → pair (same folder + stem: RAW+JPEG+XMP become one asset) → commit structure in one transaction → parallel metadata + preview render for assets with `indexed_at IS NULL` → batched commits. Scans are resumable and incremental.
-- **`crates/server`**: clap CLI (`*_cmd.rs`) and the axum server in `serve/` (`api.rs` routes, `web.rs` embedded UI, `tests.rs` API tests against a real temp home with generated JPEGs). DB work runs on blocking threads; scan/apply run one at a time on their own connection (409 if busy).
+- **`crates/server`**: clap CLI (`*_cmd.rs`) and the axum server in `serve/` (`api.rs` routes, `upload.rs` streaming uploads into `inbox/uploads/<date>/` via a hidden temp dir + hard link, `web.rs` embedded UI, `tests.rs` API tests against a real temp home with generated JPEGs). DB work runs on blocking threads; scan/apply run one at a time on their own connection (409 if busy).
 
 Key invariants (see ARCHITECTURE.md §5–7 before touching these areas):
 
@@ -68,7 +68,7 @@ Web UI (`web/`, Svelte 5 runes + Vite + TS, no UI framework):
 
 - All state in one store, `src/lib/state.svelte.ts`; `src/lib/api.ts` is the API client.
 - One keymap table, `src/lib/keys.ts`, drives both the key handler and the `?` help overlay — add shortcuts there.
-- Logic that can be pure lives in `src/lib/*.ts` with vitest tests: `stacks.ts` (client-side stacking over loaded pages), `zoom.ts` (one view in normalized image coords shared by synchronized compare panes and the loupe), `gestures.ts` (swipe/pinch classifier + `use:gestures` action), `virtual.ts` (virtualized grid geometry).
+- Logic that can be pure lives in `src/lib/*.ts` with vitest tests: `stacks.ts` (client-side stacking over loaded pages), `zoom.ts` (one view in normalized image coords shared by synchronized compare panes and the loupe), `gestures.ts` (swipe/pinch classifier + `use:gestures` action), `virtual.ts` (virtualized grid geometry), `upload.ts` (upload queue; its extension list must match `kerpic_media::Format::from_path`).
 - Decisions are optimistic and roll back if the server refuses; a photo that stops matching the filter stays in place until reload.
 - `public/sw.js` is a hand-written service worker; update its strategies when adding asset/API paths.
 
