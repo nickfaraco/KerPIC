@@ -41,7 +41,7 @@ docker build --target test .                                  # npm check + vite
 docker build -t kerpic:$(git describe --tags --always) .      # runtime image: /data home, :7777, user 1000:100
 ```
 
-The image is built locally, not published to a registry (single user; tag by version for rollback). It is meant to run from `/srv/homeserver/kerpic` (planned) behind a Tailscale sidecar; serve settings are `KERPIC_*` env vars (see README "Running it as a container").
+The image is built locally, not published to a registry (single user; tag by version for rollback). It runs from `/srv/homeserver/kerpic` behind a Tailscale sidecar; serve settings are `KERPIC_*` env vars (see README "Running it as a container").
 
 The image's ffmpeg is a minimal build from source (Dockerfile `ffmpeg` stage: mov demuxer, H.264/HEVC/MPEG-4/AV1 decoders, PNG encoder, rotation filters) instead of Debian's ~440 MB package. If `crates/media/src/decode/video.rs` changes its ffmpeg arguments, or a new video format is supported, update the `--enable-*` flags there too.
 
