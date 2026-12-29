@@ -31,7 +31,8 @@
     confirm?.close();
     store.busy = kind === 'apply' ? 'Moving files…' : 'Putting files back…';
     try {
-      const report = kind === 'apply' ? await api.apply() : await api.undoApply();
+      const undoable = plan?.undoable_apply;
+      const report = kind === 'apply' ? await api.apply() : undoable ? await api.undoApply(undoable.id) : null;
       if (report) {
         result = { title: kind === 'apply' ? 'Applied' : 'Undone', report };
       } else {
@@ -84,7 +85,9 @@
         Apply {plural(plan.ops.length, 'move')}
       </button>
       {#if plan.undoable_apply !== null}
-        <button class="btn" disabled={store.busy !== null} onclick={() => run('undo')}>Undo last apply</button>
+        <button class="btn" disabled={store.busy !== null} onclick={() => run('undo')}>
+          Undo last move ({plural(plan.undoable_apply.files, 'file')})
+        </button>
       {/if}
       <button class="btn" onclick={() => (store.view = 'grid')}>Back</button>
     </div>
@@ -190,20 +193,5 @@
   }
   .result.failed {
     background: color-mix(in srgb, var(--reject) 15%, var(--surface));
-  }
-  dialog {
-    max-width: min(28rem, 92vw);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--surface);
-    color: var(--text);
-    box-shadow: var(--shadow);
-  }
-  dialog::backdrop {
-    background: rgb(0 0 0 / 0.45);
-  }
-  dialog h2 {
-    margin-top: 0;
-    font-size: 1.15rem;
   }
 </style>

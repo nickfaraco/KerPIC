@@ -8,8 +8,10 @@
 //! - **Recover**: after a crash, `planned` ops are finished or rolled back by looking at
 //!   the disk.
 //! - **Undo**: the reverse moves of the last apply, journaled the same way.
+//! - **Remove**: chosen inbox photos go to the trash without a decision (imported by
+//!   mistake). It is an apply of its own, so recovery and undo cover it too.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -183,6 +185,26 @@ pub fn plan_now(conn: &Connection) -> Result<(Roots, Plan)> {
     let assets = store::apply_candidates(conn)?;
     let today = Local::now().date_naive();
     let plan = plan(&assets, &roots, today, |root, rel| {
+        roots.abs(root, rel).symlink_metadata().is_ok()
+    });
+    Ok((roots, plan))
+}
+
+/// Plan moving `assets` from the inbox to the trash, whatever their decisions (which stay
+/// as they are, so undo restores everything). Assets that aren't entirely in the inbox are
+/// left out: photos in the library go through a reject.
+pub fn removal_plan(conn: &Connection, assets: &[AssetId]) -> Result<(Roots, Plan)> {
+    let roots = Roots::load(conn)?;
+    let mut removed = Vec::new();
+    for &id in &assets.iter().copied().collect::<BTreeSet<_>>() {
+        if let Some(mut asset) = store::apply_asset(conn, id)?
+            && asset.files.iter().all(|f| f.root_kind == RootKind::Inbox)
+        {
+            asset.state = DecisionState::Reject; // same moves as a reject
+            removed.push(asset);
+        }
+    }
+    let plan = plan(&removed, &roots, Local::now().date_naive(), |root, rel| {
         roots.abs(root, rel).symlink_metadata().is_ok()
     });
     Ok((roots, plan))
@@ -409,7 +431,7 @@ fn finish_op(
 
 /// Remove folders emptied by a move, inside `library/` and `trash/` only (the inbox's
 /// folder structure is the user's).
-fn prune_empty_dirs(moved_from: &Path, roots: &Roots) {
+pub(crate) fn prune_empty_dirs(moved_from: &Path, roots: &Roots) {
     for kind in [RootKind::Library, RootKind::Trash] {
         let root = roots.path(roots.id(kind));
         if !moved_from.starts_with(root) {
@@ -563,17 +585,37 @@ pub fn recover(conn: &mut Connection) -> Result<RecoveryReport> {
     Ok(report)
 }
 
-/// The most recent finished apply that moved something and has not been undone.
-pub fn last_undoable(conn: &Connection) -> Result<Option<i64>> {
+/// An apply that can be undone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct Undoable {
+    pub id: i64,
+    /// Files that would go back.
+    pub files: i64,
+}
+
+/// The most recent finished apply that has not been undone and still has files where it
+/// put them (none are left once the trash it filled is emptied).
+pub fn last_undoable(conn: &Connection) -> Result<Option<Undoable>> {
     Ok(conn
         .query_row(
-            "SELECT a.id FROM applies a
-             WHERE a.undoes IS NULL AND a.finished_at IS NOT NULL
-               AND NOT EXISTS (SELECT 1 FROM applies u WHERE u.undoes = a.id)
-               AND EXISTS (SELECT 1 FROM ops WHERE ops.apply_id = a.id AND ops.status = 'done')
-             ORDER BY a.id DESC LIMIT 1",
+            "SELECT id, files FROM (
+                 SELECT a.id AS id,
+                        (SELECT COUNT(*) FROM ops o
+                         JOIN files f ON f.id = o.file_id AND f.root_id = o.dst_root_id
+                                     AND f.rel_path = o.dst_rel_path AND f.state = 'present'
+                         WHERE o.apply_id = a.id AND o.status = 'done') AS files
+                 FROM applies a
+                 WHERE a.undoes IS NULL AND a.finished_at IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM applies u WHERE u.undoes = a.id))
+             WHERE files > 0
+             ORDER BY id DESC LIMIT 1",
             [],
-            |r| r.get(0),
+            |r| {
+                Ok(Undoable {
+                    id: r.get(0)?,
+                    files: r.get(1)?,
+                })
+            },
         )
         .optional()?)
 }
@@ -607,7 +649,7 @@ pub fn undo_plan(conn: &Connection, apply_id: i64) -> Result<Vec<PlannedOp>> {
 
 /// Undo the most recent apply. `None` if there is nothing to undo.
 pub fn undo_last(conn: &mut Connection) -> Result<Option<ApplyReport>> {
-    let Some(apply_id) = last_undoable(conn)? else {
+    let Some(Undoable { id: apply_id, .. }) = last_undoable(conn)? else {
         return Ok(None);
     };
     let roots = Roots::load(conn)?;

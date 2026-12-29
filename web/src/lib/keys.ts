@@ -22,6 +22,19 @@ export const bindings: Binding[] = [
   { keys: ['arrowup'], label: 'Row above', views: ['grid'], run: () => store.moveTile(-gridColumns()) },
   { keys: ['enter'], label: 'Open photo (loupe) or stack (compare)', views: ['grid'], run: () => store.openTile() },
   { keys: ['s'], label: 'Stack groups on / off', views: ['grid'], run: () => store.toggleStacks() },
+  // Grid: several photos at once
+  { keys: ['v'], label: 'Select / deselect (then K, X, U, 1–5 or Del act on all selected)', views: ['grid'], run: () => store.toggleTile() },
+  {
+    keys: ['shift+arrowright', 'shift+arrowleft', 'shift+arrowdown', 'shift+arrowup'],
+    label: 'Extend the selection (also Shift+click; Ctrl/⌘+click for one)',
+    views: ['grid'],
+    run: (k) => {
+      const step = { right: 1, left: -1, down: gridColumns(), up: -gridColumns() }[k.slice('shift+arrow'.length)] ?? 0;
+      store.selectTo(store.tileIndex + step);
+    },
+  },
+  { keys: ['mod+a'], label: 'Select all that match the filter', views: ['grid'], run: () => void store.selectAll() },
+  { keys: ['escape'], label: 'Clear the selection', views: ['grid'], run: () => store.clearSelection() },
   // Loupe
   { keys: ['arrowright', 'l'], label: 'Next photo', views: ['loupe'], run: () => store.move(1) },
   { keys: ['arrowleft', 'h'], label: 'Previous photo', views: ['loupe'], run: () => store.move(-1) },
@@ -53,6 +66,12 @@ export const bindings: Binding[] = [
   { keys: ['u'], label: 'Back to undecided', views: deciding, run: () => store.setState('undecided') },
   { keys: ['p'], label: 'Pick: keep this one, reject the rest of its group', views: deciding, run: () => void store.pick() },
   { keys: ['1', '2', '3', '4', '5'], label: 'Rating (same key again clears it)', views: deciding, run: (k) => store.rate(Number(k)) },
+  {
+    keys: ['delete', 'backspace'],
+    label: 'Remove from the inbox (imported by mistake): to the trash now',
+    views: browse,
+    run: () => void store.removeFromInbox(),
+  },
   { keys: ['mod+z'], label: 'Undo', views: deciding, run: () => void store.undo() },
   { keys: ['mod+shift+z', 'mod+y'], label: 'Redo', views: deciding, run: () => void store.redo() },
   { keys: ['?'], label: 'Show / hide this help', views: ['grid', 'loupe', 'apply', 'compare'], run: () => (store.helpOpen = !store.helpOpen) },
@@ -81,7 +100,7 @@ export function normalize(e: KeyboardEvent): string {
 export function handleKey(e: KeyboardEvent) {
   const target = e.target as HTMLElement | null;
   if (target && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))) return;
-  if (e.altKey) return;
+  if (e.altKey || document.querySelector('dialog[open]')) return;
   const key = normalize(e);
   if (store.helpOpen && key === 'escape') {
     store.helpOpen = false;
@@ -110,6 +129,8 @@ export function keyLabel(key: string): string {
         arrowdown: '↓',
         enter: 'Enter',
         escape: 'Esc',
+        delete: 'Del',
+        backspace: '⌫',
         ' ': 'Space',
       })[k] ?? k.toUpperCase(),
     )

@@ -9,6 +9,8 @@
   import ApplyView from './components/ApplyView.svelte';
   import Help from './components/Help.svelte';
   import UploadPanel from './components/UploadPanel.svelte';
+  import SelectionBar from './components/SelectionBar.svelte';
+  import TrashBar from './components/TrashBar.svelte';
 
   onMount(() => {
     void store.reload();
@@ -54,11 +56,14 @@
 {/if}
 
 <Header />
-<main>
+<main class:with-bar={store.selecting}>
   {#if store.view === 'apply'}
     <ApplyView />
   {:else}
     <!-- The grid stays mounted under the loupe, so its scroll position survives. -->
+    {#if store.locationFilter === 'trash'}
+      <TrashBar />
+    {/if}
     <Grid />
     {#if store.view === 'loupe' && store.current}
       <Loupe />
@@ -76,25 +81,44 @@
   <UploadPanel run={store.upload} />
 {/if}
 
-{#if store.busy}
-  <div class="toast" class:raised={store.upload !== null} role="status">{store.busy}</div>
-{:else if store.message}
-  <div class="toast" class:raised={store.upload !== null} class:error={store.message.error} role="status">
-    {store.message.text}
-  </div>
-{/if}
+<div class="bottom" class:raised={store.upload !== null}>
+  {#if store.busy}
+    <div class="toast" role="status">{store.busy}</div>
+  {:else if store.message}
+    <div class="toast" class:error={store.message.error} role="status">
+      {store.message.text}
+      {#if store.message.undo}<button class="undo" onclick={() => store.undo()}>Undo</button>{/if}
+    </div>
+  {/if}
+  {#if store.selecting && store.view === 'grid'}
+    <SelectionBar />
+  {/if}
+</div>
 
 <style>
   main {
     padding: 12px;
     padding-bottom: calc(12px + env(safe-area-inset-bottom));
   }
-  .toast {
+  /* Room to scroll the last row above the selection bar. */
+  main.with-bar {
+    padding-bottom: calc(150px + env(safe-area-inset-bottom));
+  }
+  /* Messages, and below them the selection bar. */
+  .bottom {
     position: fixed;
     z-index: 50;
-    left: 50%;
-    bottom: calc(24px + env(safe-area-inset-bottom));
-    transform: translateX(-50%);
+    left: 0;
+    right: 0;
+    bottom: calc(16px + env(safe-area-inset-bottom));
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    pointer-events: none;
+  }
+  .toast {
+    pointer-events: auto;
     max-width: min(90vw, 36rem);
     padding: 0.6em 1em;
     border-radius: 999px;
@@ -104,12 +128,19 @@
     font-size: 0.93rem;
     text-align: center;
   }
+  .undo {
+    margin-left: 0.6em;
+    padding: 0.2em 0.8em;
+    border: 1px solid currentColor;
+    border-radius: 999px;
+    background: none;
+  }
   .toast.error {
     background: var(--reject);
     color: #fff;
   }
   /* Above the upload panel. */
-  .toast.raised {
+  .bottom.raised {
     bottom: calc(200px + env(safe-area-inset-bottom));
   }
   .dropzone {

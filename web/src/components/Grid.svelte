@@ -5,6 +5,7 @@
   import { thumbUrl } from '../lib/api';
   import { isVideo, takenAt } from '../lib/format';
   import { gridGeometry, visibleRows } from '../lib/virtual';
+  import { tileSelection } from '../lib/selection';
 
   // ---- virtual scrolling: only the rows on screen (plus a margin) are in the DOM ----
   let container = $state<HTMLElement>();
@@ -59,9 +60,11 @@
     });
   });
 
-  function onClick(t: number) {
+  function onClick(e: MouseEvent, t: number) {
+    if (e.shiftKey) store.selectTo(t);
+    else if (store.selecting || e.ctrlKey || e.metaKey) store.toggleTile(t);
     // Click selects; clicking the selected tile again (or a double click) opens it.
-    if (t === store.tileIndex) store.openTile(t);
+    else if (t === store.tileIndex) store.openTile(t);
     else store.select(store.tiles[t]!.index);
   }
 
@@ -96,19 +99,27 @@
       {@const t = first + i}
       {@const a = store.assets[tile.index]!}
       {@const stack = tile.kind === 'stack' ? tile : null}
+      {@const chosen = store.selecting ? tileSelection(tile, store.assets, store.selection) : 'none'}
       <button
         class="cell"
         class:stack={stack !== null}
         class:selected={t === store.tileIndex}
+        class:chosen={chosen !== 'none'}
         class:keep={!stack && a.state === 'keep'}
         class:reject={!stack && a.state === 'reject'}
         style:height="{geometry.cell}px"
-        onclick={() => onClick(t)}
-        ondblclick={() => store.openTile(t)}
+        aria-pressed={store.selecting ? chosen === 'all' : undefined}
+        onclick={(e) => onClick(e, t)}
+        ondblclick={() => {
+          if (!store.selecting) store.openTile(t);
+        }}
         title={stack ? `${stack.group.kind} group of ${stack.group.size}: open to compare` : `${a.path} · ${takenAt(a)}`}
         aria-label={stack ? `${stack.group.kind} group of ${stack.group.size}` : `${a.path}, ${a.state}`}
       >
         <img src={thumbUrl(a)} alt="" loading="lazy" decoding="async" />
+        {#if store.selecting}
+          <span class="check" class:on={chosen !== 'none'}>{chosen === 'all' ? '✓' : chosen === 'some' ? '–' : ''}</span>
+        {/if}
         {#if stack}
           {@const decided = stack.members.filter((m) => store.assets[m]!.state !== 'undecided').length}
           <span class="badge count">❏ {stack.group.size}</span>
@@ -158,7 +169,36 @@
     width: 100%;
     height: 100%;
     object-fit: cover;
-    transition: opacity 0.12s;
+    transition:
+      opacity 0.12s,
+      transform 0.12s;
+  }
+  .cell.chosen {
+    background: color-mix(in srgb, var(--focus) 45%, var(--surface-2));
+  }
+  .cell.chosen img {
+    transform: scale(0.88);
+    border-radius: 6px;
+  }
+  .check {
+    position: absolute;
+    z-index: 3;
+    top: 6px;
+    left: 6px;
+    width: 24px;
+    height: 24px;
+    display: grid;
+    place-items: center;
+    border: 2px solid #fff;
+    border-radius: 50%;
+    background: rgb(0 0 0 / 0.35);
+    color: #fff;
+    font-size: 0.85rem;
+    font-weight: 700;
+    line-height: 1;
+  }
+  .check.on {
+    background: var(--focus);
   }
   .cell.reject img {
     opacity: 0.4;

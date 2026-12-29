@@ -69,7 +69,7 @@ pub fn run(layout: &Layout, dry_run: bool, undo_last: bool, yes: bool) -> Result
 }
 
 fn undo(conn: &mut Connection, dry_run: bool, yes: bool) -> Result<()> {
-    let Some(apply_id) = apply::last_undoable(conn)? else {
+    let Some(apply::Undoable { id: apply_id, .. }) = apply::last_undoable(conn)? else {
         println!("Nothing to undo.");
         return Ok(());
     };

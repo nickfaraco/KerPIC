@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Params, Row, Statement, params};
 
 use crate::Result;
 use crate::model::{
@@ -308,7 +308,15 @@ pub fn decision_state(conn: &Connection, id: AssetId) -> Result<Option<String>> 
 }
 
 /// Point a file row at a new location (after Apply moved it).
+///
+/// The file is really there now, so another row claiming that path is out of date: its
+/// file was deleted (emptied trash, or by hand). That row is dropped, since a path can
+/// be recorded only once.
 pub fn relocate_file(conn: &Connection, id: FileId, root: RootId, rel_path: &str) -> Result<()> {
+    conn.execute(
+        "DELETE FROM files WHERE root_id = ?2 AND rel_path = ?3 AND id != ?1",
+        params![id.0, root.0, rel_path],
+    )?;
     conn.execute(
         "UPDATE files SET root_id = ?2, rel_path = ?3 WHERE id = ?1",
         params![id.0, root.0, rel_path],
@@ -336,18 +344,30 @@ pub struct ApplyAsset {
     pub files: Vec<ApplyFile>,
 }
 
+const APPLY_SELECT: &str =
+    "SELECT a.id, d.state, a.taken_at, a.tz_offset_min, f.id, f.root_id, r.kind, f.rel_path, f.size, f.content_hash
+     FROM assets a
+     JOIN decisions d ON d.asset_id = a.id
+     JOIN files f ON f.asset_id = a.id AND f.state = 'present'
+     JOIN roots r ON r.id = f.root_id";
+
 /// Assets marked keep or reject, with their present files.
 pub fn apply_candidates(conn: &Connection) -> Result<Vec<ApplyAsset>> {
-    let mut stmt = conn.prepare(
-        "SELECT a.id, d.state, a.taken_at, a.tz_offset_min, f.id, f.root_id, r.kind, f.rel_path, f.size, f.content_hash
-         FROM assets a
-         JOIN decisions d ON d.asset_id = a.id
-         JOIN files f ON f.asset_id = a.id AND f.state = 'present'
-         JOIN roots r ON r.id = f.root_id
-         WHERE d.state != 'undecided'
-         ORDER BY a.id, f.id",
-    )?;
-    let rows = stmt.query_map([], |r| {
+    let mut stmt = conn.prepare(&format!(
+        "{APPLY_SELECT} WHERE d.state != 'undecided' ORDER BY a.id, f.id"
+    ))?;
+    apply_assets(&mut stmt, [])
+}
+
+/// One asset with its present files, whatever its decision. `None` if it has no files.
+pub fn apply_asset(conn: &Connection, id: AssetId) -> Result<Option<ApplyAsset>> {
+    let mut stmt =
+        conn.prepare_cached(&format!("{APPLY_SELECT} WHERE a.id = ?1 ORDER BY f.id"))?;
+    Ok(apply_assets(&mut stmt, [id.0])?.pop())
+}
+
+fn apply_assets(stmt: &mut Statement<'_>, params: impl Params) -> Result<Vec<ApplyAsset>> {
+    let rows = stmt.query_map(params, |r| {
         Ok((
             AssetId(r.get(0)?),
             r.get::<_, String>(1)?,
@@ -546,7 +566,7 @@ pub fn list_groups(conn: &Connection, kind: Option<GroupKind>) -> Result<Vec<Gro
     Ok(out)
 }
 
-fn hash_column(r: &Row<'_>, idx: usize) -> rusqlite::Result<ContentHash> {
+pub(crate) fn hash_column(r: &Row<'_>, idx: usize) -> rusqlite::Result<ContentHash> {
     let bytes: Vec<u8> = r.get(idx)?;
     bytes.try_into().map_err(|b: Vec<u8>| {
         rusqlite::Error::FromSqlConversionFailure(

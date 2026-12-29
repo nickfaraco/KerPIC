@@ -33,7 +33,7 @@
       </tbody>
     </table>
     {/each}
-    <p class="muted">Touch: tap a photo to select it, tap it again to open it.</p>
+    <p class="muted">Touch: tap a photo to select it, tap it again to open it. Tap Select first to choose several.</p>
     <button class="btn" onclick={() => (store.helpOpen = false)}>Close</button>
   </div>
 </div>

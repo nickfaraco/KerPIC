@@ -10,7 +10,7 @@ use kerpic_core::layout::Layout;
 use kerpic_core::model::{AssetId, DecisionState, FileRole, RootKind};
 use kerpic_core::rusqlite::Connection;
 use kerpic_core::store::{self, AssetMeta, NewFile};
-use kerpic_core::{Error, db};
+use kerpic_core::{Error, db, trash};
 use proptest::prelude::*;
 
 static HOMES: AtomicUsize = AtomicUsize::new(0);
@@ -357,6 +357,141 @@ fn undo_puts_everything_back_once() {
         apply::undo_last(&mut h.conn).unwrap().is_none(),
         "an apply is undone only once"
     );
+}
+
+/// Reject `asset` and apply.
+fn reject(h: &mut Home, asset: AssetId) {
+    h.conn
+        .execute(
+            "UPDATE decisions SET state = 'reject' WHERE asset_id = ?1",
+            [asset.0],
+        )
+        .unwrap();
+    assert_eq!(h.apply().failed.len(), 0);
+}
+
+fn trash_dir(h: &Home) -> PathBuf {
+    h.roots.path(h.roots.id(RootKind::Trash)).to_owned()
+}
+
+#[test]
+fn a_path_still_recorded_for_a_deleted_file_can_be_used_again() {
+    let mut h = Home::new();
+    let old = h.add(RootKind::Inbox, &["a.jpg"], DecisionState::Reject, None);
+    h.apply();
+    // The trash was emptied by hand; the index still has the file there.
+    for entry in fs::read_dir(trash_dir(&h)).unwrap() {
+        fs::remove_dir_all(entry.unwrap().path()).unwrap();
+    }
+
+    let new = h.add(RootKind::Inbox, &["a.jpg"], DecisionState::Reject, None);
+    let report = h.apply();
+    assert_eq!((report.done, report.failed.len()), (1, 0));
+    assert_eq!(h.root_kind_of(new), ["trash"]);
+    assert!(h.files_of(old).is_empty(), "the outdated row gave way");
+    h.assert_consistent();
+}
+
+#[test]
+fn removing_from_the_inbox_moves_only_the_chosen_photos_and_keeps_decisions() {
+    use DecisionState::*;
+    let mut h = Home::new();
+    let pair = h.add(RootKind::Inbox, &["cam/1.jpg", "cam/1.dng"], Keep, None);
+    let undecided = h.add(RootKind::Inbox, &["2.jpg"], Undecided, None);
+    let pending = h.add(RootKind::Inbox, &["3.jpg"], Reject, None);
+    let filed = h.add(RootKind::Library, &["2020/4.jpg"], Undecided, None);
+
+    // Ids may repeat or be unknown; library photos are left out.
+    let ids = [pair, undecided, undecided, filed, AssetId(999)];
+    let (roots, plan) = apply::removal_plan(&h.conn, &ids).unwrap();
+    assert_eq!(plan.reject_assets, 2);
+    let report = apply::execute(&mut h.conn, &roots, &plan).unwrap();
+    assert_eq!((report.done, report.failed.len()), (3, 0));
+    assert_eq!(h.root_kind_of(pair), ["trash", "trash"]);
+    assert_eq!(h.root_kind_of(undecided), ["trash"]);
+    assert_eq!(h.root_kind_of(pending), ["inbox"], "not applied");
+    assert_eq!(h.root_kind_of(filed), ["library"]);
+    let state = |h: &Home, a| store::decision_state(&h.conn, a).unwrap().unwrap();
+    assert_eq!((state(&h, pair), state(&h, undecided)), ("keep".into(), "undecided".into()));
+    h.assert_consistent();
+    // A removed keeper must not be applied from the trash.
+    let (_, next) = apply::plan_now(&h.conn).unwrap();
+    assert_eq!((next.keep_assets, next.reject_assets), (0, 1));
+
+    assert_eq!(apply::undo_last(&mut h.conn).unwrap().unwrap().done, 3);
+    assert_eq!(
+        h.files_of(pair),
+        [("inbox".into(), "cam/1.jpg".into()), ("inbox".into(), "cam/1.dng".into())]
+    );
+    h.assert_consistent();
+}
+
+#[test]
+fn emptying_the_trash_deletes_only_what_kerpic_put_there() {
+    let mut h = Home::new();
+    let layout = Layout::new(&h.dir);
+    let pair = h.add(RootKind::Inbox, &["cam/1.jpg", "cam/1.dng"], DecisionState::Reject, None);
+    let edited = h.add(RootKind::Inbox, &["2.jpg"], DecisionState::Reject, None);
+    let kept = h.add(RootKind::Inbox, &["3.jpg"], DecisionState::Keep, None);
+    h.apply();
+    let bytes = |paths: &[(String, String)]| -> u64 {
+        paths.iter().map(|(k, p)| fs::metadata(h.dir.join(k).join(p)).unwrap().len()).sum()
+    };
+    let pair_bytes = bytes(&h.files_of(pair));
+    let edited_path = h.dir.join("trash").join(&h.files_of(edited)[0].1);
+    fs::write(&edited_path, "edited by the user since then").unwrap();
+    let foreign = trash_dir(&h).join("notes.txt");
+    fs::write(&foreign, "not from kerpic").unwrap();
+    // Cached previews: one of a trashed photo, one of a kept photo.
+    let hash_of = |h: &Home, a: AssetId| {
+        let (kind, rel) = h.files_of(a)[0].clone();
+        apply::hash_file(&h.dir.join(kind).join(rel)).unwrap()
+    };
+    let (gone_thumb, kept_thumb) =
+        (layout.thumb_path(&hash_of(&h, pair)), layout.thumb_path(&hash_of(&h, kept)));
+    for path in [&gone_thumb, &kept_thumb] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "jpeg").unwrap();
+    }
+
+    let contents = trash::contents(&h.conn).unwrap();
+    assert_eq!((contents.photos, contents.files, contents.bytes), (1, 2, pair_bytes));
+
+    let report = trash::empty(&mut h.conn, &layout).unwrap();
+    assert_eq!((report.deleted, report.bytes), (2, pair_bytes));
+    assert_eq!(report.failed.len(), 1);
+    assert_eq!(report.failed[0].0, fs::canonicalize(&edited_path).unwrap());
+    assert!(edited_path.is_file() && foreign.is_file(), "left alone");
+    assert!(h.files_of(pair).is_empty());
+    assert_eq!(
+        store::decision_state(&h.conn, pair).unwrap().as_deref(),
+        Some("reject"),
+        "the decision outlives the file"
+    );
+    assert!(!gone_thumb.exists() && kept_thumb.is_file());
+    assert_eq!(h.root_kind_of(kept), ["library"]);
+
+    let again = trash::empty(&mut h.conn, &layout).unwrap();
+    assert_eq!((again.deleted, again.failed.len()), (0, 1));
+}
+
+#[test]
+fn only_what_still_exists_can_be_undone_after_emptying_the_trash() {
+    let mut h = Home::new();
+    let layout = Layout::new(&h.dir);
+    let first = h.add(RootKind::Inbox, &["1.jpg"], DecisionState::Keep, None);
+    h.apply();
+    let first_apply = apply::last_undoable(&h.conn).unwrap().unwrap();
+    let second = h.add(RootKind::Inbox, &["2.jpg"], DecisionState::Undecided, None);
+    reject(&mut h, second);
+    assert_ne!(apply::last_undoable(&h.conn).unwrap().unwrap().id, first_apply.id);
+
+    trash::empty(&mut h.conn, &layout).unwrap();
+    assert_eq!(fs::read_dir(trash_dir(&h)).unwrap().count(), 0, "no empty folders stay");
+    assert_eq!(apply::last_undoable(&h.conn).unwrap(), Some(first_apply));
+    assert_eq!(apply::undo_last(&mut h.conn).unwrap().unwrap().done, 1);
+    assert_eq!(h.root_kind_of(first), ["inbox"]);
+    h.assert_consistent();
 }
 
 /// One generated asset: decision, where it starts, how many files, capture day.

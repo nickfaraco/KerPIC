@@ -28,7 +28,9 @@
   const pending = $derived(store.summary ? store.summary.pending.keep_assets + store.summary.pending.reject_assets : 0);
 
   function onLocation(e: Event) {
-    store.setFilter(store.stateFilter, (e.currentTarget as HTMLSelectElement).value as LocationFilter);
+    const location = (e.currentTarget as HTMLSelectElement).value as LocationFilter;
+    // The trash is mostly rejects, which the Undecided filter would hide.
+    store.setFilter(location === 'trash' ? 'all' : store.stateFilter, location);
   }
 </script>
 
@@ -66,6 +68,16 @@
     onclick={() => store.toggleStacks()}
     title="Collapse bursts and similar photos into stacks (S)"
   >❏ Stacks</button>
+  <button
+    class="btn stacks"
+    class:on={store.selecting}
+    aria-pressed={store.selecting}
+    onclick={() => {
+      store.view = 'grid';
+      store.toggleSelectMode();
+    }}
+    title="Select several photos (V, Shift+click or Ctrl/⌘+click)"
+  >✓ Select</button>
 
   <div class="actions">
     <button class="btn icon" onclick={() => store.undo()} title="Undo (Ctrl/⌘+Z)" aria-label="Undo">↶</button>
@@ -173,6 +185,13 @@
     font-size: 1.1rem;
   }
   @media (max-width: 640px) {
+    .actions {
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .actions .btn:not(.icon) {
+      padding: 0 0.5em;
+    }
     .tabs {
       order: 3;
       width: 100%;

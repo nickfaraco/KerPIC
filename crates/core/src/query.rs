@@ -512,7 +512,7 @@ pub struct Summary {
     /// What `POST /api/apply` would do now.
     pub pending: PendingApply,
     /// The apply that `POST /api/apply/undo` would undo.
-    pub undoable_apply: Option<i64>,
+    pub undoable_apply: Option<apply::Undoable>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -582,7 +582,7 @@ pub struct PlanView {
     #[serde(flatten)]
     pub totals: PendingApply,
     pub ops: Vec<OpView>,
-    pub undoable_apply: Option<i64>,
+    pub undoable_apply: Option<apply::Undoable>,
 }
 
 #[derive(Debug, Clone, Serialize)]

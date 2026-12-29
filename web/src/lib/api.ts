@@ -80,6 +80,20 @@ export interface Page {
   next: string | null;
 }
 
+/** What emptying the trash would delete; sent back to confirm exactly that. */
+export interface TrashContents {
+  photos: number;
+  files: number;
+  bytes: number;
+}
+
+/** The last apply or removal that can be undone. */
+export interface Undoable {
+  id: number;
+  /** Files that would go back. */
+  files: number;
+}
+
 export interface PendingApply {
   keep_assets: number;
   keep_bytes: number;
@@ -97,7 +111,7 @@ export interface Summary {
   duplicate_groups: number;
   burst_groups: number;
   pending: PendingApply;
-  undoable_apply: number | null;
+  undoable_apply: Undoable | null;
 }
 
 export interface Decision {
@@ -122,7 +136,7 @@ export interface Change {
 
 export interface PlanView extends PendingApply {
   ops: { asset: number; from: string; to: string }[];
-  undoable_apply: number | null;
+  undoable_apply: Undoable | null;
 }
 
 export interface ApplyResult {
@@ -173,7 +187,18 @@ export const api = {
   redo: () => request<BatchResponse>('POST', '/api/redo', {}),
   plan: () => request<PlanView>('GET', '/api/apply/plan'),
   apply: () => request<ApplyResult>('POST', '/api/apply', {}),
-  undoApply: () => request<ApplyResult | null>('POST', '/api/apply/undo', {}),
+  /** Refused if `id` is no longer the apply that would be undone. */
+  undoApply: (id: number) => request<ApplyResult | null>('POST', `/api/apply/undo?id=${id}`, {}),
+  /** Move inbox photos to the trash without a decision (undo with `undoApply`). */
+  removeFromInbox: (assets: number[]) => request<ApplyResult>('POST', '/api/inbox/remove', { assets }),
+  trash: () => request<TrashContents>('GET', '/api/trash'),
+  /** Delete the trash for good; refused unless it still holds `confirmed`. */
+  emptyTrash: (confirmed: TrashContents) =>
+    request<{ deleted: number; bytes: number; failed: { path: string; error: string }[] }>(
+      'POST',
+      '/api/trash/empty',
+      confirmed,
+    ),
   scan: () => request<ScanResult>('POST', '/api/scan', {}),
   /** Per file: already in the inbox/library under this name and size (skip it). */
   uploadCheck: (files: { name: string; size: number }[]) =>

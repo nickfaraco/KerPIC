@@ -367,7 +367,9 @@ async fn apply_and_undo_through_the_api() {
         ),
         (Some(1), Some(1), Some(1))
     );
-    assert_eq!(summary["undoable_apply"], applied["apply_id"]);
+    assert_eq!(summary["undoable_apply"],
+        json!({ "id": applied["apply_id"], "files": 2 })
+    );
     assert_eq!(
         ids(&get(&h, "/api/assets?location=trash").await.json()),
         [id_of("bad.jpg").as_i64().unwrap()]
@@ -512,4 +514,75 @@ async fn uploads_are_refused_when_unusable() {
     let r = upload(&h, "empty.jpg", None, Vec::new()).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert!(!h.dir.join("inbox/uploads").exists());
+}
+
+#[tokio::test]
+async fn removing_from_the_inbox_and_undoing_it() {
+    let h = home(&["inbox/a.jpg", "inbox/b.jpg", "library/2026/c.jpg"], &[]);
+    let page = get(&h, "/api/assets").await.json();
+    let id_of = |name: &str| {
+        let items = page["items"].as_array().unwrap();
+        items.iter().find(|a| a["path"] == name).unwrap()["id"].as_i64().unwrap()
+    };
+    let (a, b, c) = (id_of("a.jpg"), id_of("b.jpg"), id_of("2026/c.jpg"));
+    post(&h, "/api/decisions", json!({"changes": [{"asset": b, "state": "reject"}]})).await;
+
+    let none = post(&h, "/api/inbox/remove", json!({"assets": [c]})).await;
+    assert_eq!(none.status, StatusCode::BAD_REQUEST);
+
+    let r = post(&h, "/api/inbox/remove", json!({"assets": [a, c]})).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let removal = r.json();
+    assert_eq!(removal["done"], 1);
+    assert!(!h.dir.join("inbox/a.jpg").exists());
+    assert!(h.dir.join("inbox/b.jpg").is_file(), "pending decisions are not applied");
+    assert!(h.dir.join("library/2026/c.jpg").is_file());
+    assert_eq!(ids(&get(&h, "/api/assets?location=trash").await.json()), [a]);
+    // A rescan doesn't bring it back.
+    let scan = post(&h, "/api/scan", json!({})).await.json();
+    assert_eq!((scan["new"].as_u64(), scan["missing"].as_u64()), (Some(0), Some(0)));
+
+    let id = removal["apply_id"].as_i64().unwrap();
+    let stale = post(&h, &format!("/api/apply/undo?id={}", id + 1), json!({})).await;
+    assert_eq!(stale.status, StatusCode::CONFLICT);
+    let undone = post(&h, &format!("/api/apply/undo?id={id}"), json!({})).await;
+    assert_eq!(undone.json()["done"], 1);
+    assert!(h.dir.join("inbox/a.jpg").is_file());
+}
+
+#[tokio::test]
+async fn emptying_the_trash_needs_an_up_to_date_confirmation() {
+    let h = home(&["inbox/a.jpg", "inbox/b.jpg"], &[]);
+    let page = get(&h, "/api/assets").await.json();
+    let all = ids(&page);
+    let hash = page["items"][0]["hash"].as_str().unwrap().to_owned();
+    post(&h, "/api/inbox/remove", json!({"assets": [all[0]]})).await;
+    let shown = get(&h, "/api/trash").await.json();
+    assert_eq!((shown["photos"].as_u64(), shown["files"].as_u64()), (Some(1), Some(1)));
+
+    // Something else reaches the trash after the user was asked.
+    post(&h, "/api/inbox/remove", json!({"assets": [all[1]]})).await;
+    let r = post(&h, "/api/trash/empty", shown).await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    let shown = get(&h, "/api/trash").await.json();
+    assert_eq!(shown["photos"], 2, "nothing was deleted");
+    assert!(post(&h, "/api/trash/empty", json!({})).await.status.is_client_error());
+
+    let r = post(&h, "/api/trash/empty", shown.clone()).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!((&r.json()["deleted"], &r.json()["bytes"]), (&json!(2), &shown["bytes"]));
+    assert_eq!(fs::read_dir(h.dir.join("trash")).unwrap().count(), 0);
+    let summary = get(&h, "/api/summary").await.json();
+    assert_eq!((&summary["trash"], &summary["undoable_apply"]), (&json!(0), &Value::Null));
+    assert_eq!(get(&h, &format!("/api/thumb/{hash}")).await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn bulk_decisions_can_be_larger_than_the_default_body_limit() {
+    let h = home(&["inbox/a.jpg"], &[]);
+    let id = ids(&get(&h, "/api/assets").await.json())[0];
+    let changes: Vec<Value> = vec![json!({"asset": id, "state": "keep"}); 80_000];
+    let r = post(&h, "/api/decisions", json!({ "changes": changes })).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.json()["decisions"].as_array().unwrap().len(), 1);
 }

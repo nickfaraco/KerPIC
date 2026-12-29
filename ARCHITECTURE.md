@@ -33,7 +33,7 @@ inbox/                     ← everything, unsorted
    │  triage in kerpic      (decisions live only in SQLite)
    │  Apply:
    ├─► library/YYYY/YYYY-MM-DD/…   ← keepers, filed by capture date
-   └─► trash/<apply-date>/…        ← rejects, emptied manually / after N days
+   └─► trash/<apply-date>/…        ← rejects, until you empty the trash
                 │
 library/ ──► versioned backup (restic, rclone copy, NAS …)
 ```
@@ -102,7 +102,8 @@ Schema: [`crates/core/migrations/0001_init.sql`](crates/core/migrations/0001_ini
   new path with the same content hash, the file row is moved, and the decision stays.
 - Change detection uses `(size, mtime)`; the hash is only recomputed when they change.
   A file whose mtime changed but whose content did not is just "touched".
-- Files deleted from disk are marked `missing`, never deleted from the index, so their
+- Files deleted from disk are marked `missing`, never deleted from the index (unless
+  Apply later puts another file at that very path, which then takes over the row's place), so their
   decisions survive; if the same content shows up again anywhere it is reattached.
   A root folder that can't be found (unplugged drive) is skipped entirely.
 
@@ -155,7 +156,24 @@ Apply turns decisions into file moves (`kerpic_core::apply`, `kerpic apply`):
   the first `.`, the same for every file of the asset (`IMG_1.jpg` + `IMG_1.DNG.xmp` →
   `IMG_1-1.jpg` + `IMG_1-1.DNG.xmp`).
 - Folders emptied in `library/` and `trash/` are removed; the inbox's folders are left alone.
-- The trash is not scanned and not grouped. Emptying it is up to you for now.
+- The trash is not scanned and not grouped.
+
+**Remove from inbox** (`apply::removal_plan`) is for photos imported by mistake: the chosen
+assets go from `inbox/` to the trash right away, as an apply of their own (same journal,
+recovery and undo). Decisions are neither needed nor changed, and other pending decisions
+are not applied. Only assets entirely in the inbox take part; library photos go through a
+reject.
+
+**Empty trash** (`kerpic_core::trash`) is the only place where kerpic deletes photos:
+
+- It deletes files the index records in `trash/` that still have the recorded size. Files
+  that changed since are reported and left alone, as is anything kerpic didn't put there.
+- The rows become `missing` (decisions stay), and cached images no present file shares are
+  deleted too.
+- It can't be undone, so the client sends back the totals the user confirmed; if the trash
+  holds something else by then, nothing is deleted (409).
+- No journal: after a crash, emptying again continues. Applies with no files left where
+  they put them are no longer offered for undo.
 
 Protocol (write-ahead journal: `applies` + `ops`, which store root + relative path of both ends):
 
@@ -276,6 +294,16 @@ One keymap table (`src/lib/keys.ts`) drives both the key handler and the `?` ove
 - **Eliminate** (Phase 3, `E` in Compare): rejected photos drop out and the next one moves
   in. When one is left, Enter keeps it (pick). Every step is undoable.
 
+- **Selection** (Phase 4): the grid can select several photos, by click after the header's
+  Select button, Shift+click, Ctrl/⌘+click or the keyboard. A stack stands for its loaded
+  members. Select all loads the rest of the list first, and leaves out photos that no
+  longer match the filter. A bar at the bottom has Keep, Reject, Undecided and Remove from
+  inbox. An action on a selection is one undo step, and any reload clears the selection
+  (`src/lib/selection.ts`).
+- **Remove from inbox**: after a removal, a message offers Undo for 10 s, and Ctrl/⌘+Z
+  means that too until the next decision. Later, Apply → Undo last move does it.
+- **Trash**: choosing the Trash location shows its size and Empty trash, which asks first.
+
 Keep/reject/undecided advance to the next photo. Changes show immediately and roll back
 if the server refuses. A photo that no longer matches the filter stays in place until the
 list is reloaded, so nothing jumps under the cursor.
@@ -294,6 +322,8 @@ list is reloaded, so nothing jumps under the cursor.
 | `K` / `X` / `U` | keep / reject / undecided |
 | `P` | pick this one, reject the rest of its group |
 | `1`–`5` | rating (same key again clears it) |
+| `V`, `Shift+arrows`, `Ctrl/⌘+A`, `Esc` | select one, extend, select all, clear (grid); the keys above then act on all selected |
+| `Del` / `⌫` | remove from the inbox, to the trash now (grid, loupe) |
 | `Ctrl/⌘+Z`, `Ctrl/⌘+Shift+Z` (`Ctrl/⌘+Y`) | undo / redo |
 | `?` | shortcut help |
 
@@ -355,8 +385,11 @@ runs on blocking threads; JSON is gzip-compressed). Errors are `{"error": "…"}
 | POST | `/api/decisions` | `{changes: [{asset, state?, picked?, rating? (0 clears)}]}` → `{batch, decisions}` |
 | POST | `/api/groups/{id}/pick` | `{asset}` → `{batch, decisions}` (keep + pick it, reject the others) |
 | POST | `/api/undo`, `/api/redo` | `{batch, decisions}` (`batch: null` when there is nothing to do) |
-| GET | `/api/apply/plan` | totals, `ops: [{asset, from, to}]`, `undoable_apply` |
-| POST | `/api/apply`, `/api/apply/undo` | `{apply_id, done, failed}` (undo: `null` when nothing to undo) |
+| GET | `/api/apply/plan` | totals, `ops: [{asset, from, to}]`, `undoable_apply: {id, files}` or `null` |
+| POST | `/api/apply`, `/api/apply/undo?id=` | `{apply_id, done, failed}` (undo: `null` when nothing to undo; `409` if `id` is given and is no longer the one to undo) |
+| POST | `/api/inbox/remove` | `{assets: [id]}` → `{apply_id, done, failed}`: inbox photos to the trash, without a decision (`400` if none are in the inbox) |
+| GET | `/api/trash` | `{photos, files, bytes}` that emptying would delete |
+| POST | `/api/trash/empty` | the `/api/trash` answer the user confirmed → `{deleted, bytes, failed}` (`409` if the trash changed) |
 | POST | `/api/scan` | scan summary |
 | POST | `/api/upload?name=&mtime=` | raw file body → `201 {status: "added", path}` or `200 {status: "duplicate", path}` (`415` unsupported format, `400` bad name or empty) |
 | POST | `/api/upload/check` | `{files: [{name, size}]}` → `{known: [bool]}`: already in inbox/library under that name and size |
@@ -425,6 +458,7 @@ Planned crates: `axum`, `tokio`, `tower-http`, `rusqlite` (bundled), `rusqlite_m
 
 ### Phase 4 — organizing & import
 - [x] Upload from the browser (phone or PC) straight into `inbox/`, skipping what kerpic has.
+- [x] Multi-select in the grid with bulk decisions, Remove from inbox, Empty trash.
 - [ ] Watch `inbox/` (`notify`) so new files are scanned without pressing Rescan.
 - [ ] Tags/albums, map view, XMP sidecar export (reject = rating −1).
 - [ ] Backup hooks (restic / rclone).

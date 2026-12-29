@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::routing::{any, get, post};
 use kerpic_core::layout::Layout;
 use kerpic_core::rusqlite::Connection;
@@ -38,6 +39,8 @@ pub struct Options {
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
+    // One request can name every photo of a large library (axum's default limit is 2 MB).
+    let bulk = DefaultBodyLimit::max(32 * 1024 * 1024);
     Router::new()
         .route("/api/health", get(api::health))
         .route("/api/summary", get(api::summary))
@@ -50,12 +53,15 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/groups", get(api::groups))
         .route("/api/groups/{id}", get(api::group_detail))
         .route("/api/groups/{id}/pick", post(api::pick))
-        .route("/api/decisions", post(api::decisions))
+        .route("/api/decisions", post(api::decisions).layer(bulk))
         .route("/api/undo", post(api::undo))
         .route("/api/redo", post(api::redo))
         .route("/api/apply/plan", get(api::apply_plan))
         .route("/api/apply", post(api::run_apply))
         .route("/api/apply/undo", post(api::undo_apply))
+        .route("/api/inbox/remove", post(api::remove_from_inbox).layer(bulk))
+        .route("/api/trash", get(api::trash_contents))
+        .route("/api/trash/empty", post(api::empty_trash))
         .route("/api/scan", post(api::scan))
         .route("/api/upload", post(upload::upload))
         .route("/api/upload/check", post(upload::check))

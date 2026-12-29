@@ -12,7 +12,7 @@ use kerpic_core::grouping::{self, GroupOptions};
 use kerpic_core::model::{AssetId, DecisionState, GroupKind};
 use kerpic_core::query::{self, AssetFilter, Location};
 use kerpic_core::rusqlite::Connection;
-use kerpic_core::{apply, db};
+use kerpic_core::{apply, db, trash};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tower::ServiceExt;
@@ -481,16 +481,19 @@ impl From<apply::ApplyReport> for ApplyResult {
         ApplyResult {
             apply_id: r.apply_id,
             done: r.done,
-            failed: r
-                .failed
-                .into_iter()
-                .map(|(path, error)| FailedOp {
-                    path: path.display().to_string(),
-                    error,
-                })
-                .collect(),
+            failed: failed_ops(r.failed),
         }
     }
+}
+
+fn failed_ops(failed: Vec<(std::path::PathBuf, String)>) -> Vec<FailedOp> {
+    failed
+        .into_iter()
+        .map(|(path, error)| FailedOp {
+            path: path.display().to_string(),
+            error,
+        })
+        .collect()
 }
 
 pub async fn run_apply(State(state): Shared) -> ApiResult<ApplyResult> {
@@ -505,9 +508,83 @@ pub async fn run_apply(State(state): Shared) -> ApiResult<ApplyResult> {
     .map(Json)
 }
 
-pub async fn undo_apply(State(state): Shared) -> ApiResult<Option<ApplyResult>> {
-    exclusive_job(&state, |conn, _| {
+#[derive(Debug, Deserialize)]
+pub struct RemoveRequest {
+    assets: Vec<AssetId>,
+}
+
+/// Move photos imported by mistake from the inbox to the trash, without a decision and
+/// without applying anything else.
+pub async fn remove_from_inbox(
+    State(state): Shared,
+    Json(req): Json<RemoveRequest>,
+) -> ApiResult<ApplyResult> {
+    exclusive_job(&state, move |conn, _| {
         apply::recover(conn)?;
+        let (roots, plan) = apply::removal_plan(conn, &req.assets)?;
+        if plan.is_empty() {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "none of these photos are in the inbox",
+            ));
+        }
+        let report = apply::execute(conn, &roots, &plan)?;
+        grouping::rebuild(conn, &GroupOptions::default())?;
+        Ok(report.into())
+    })
+    .await
+    .map(Json)
+}
+
+pub async fn trash_contents(State(state): Shared) -> ApiResult<trash::Contents> {
+    with_db(&state, |conn| trash::contents(conn))
+        .await
+        .map(Json)
+}
+
+/// Delete the trash for good. The body is what the user was shown and confirmed
+/// (`GET /api/trash`); if the trash holds something else by now, nothing is deleted.
+pub async fn empty_trash(
+    State(state): Shared,
+    Json(confirmed): Json<trash::Contents>,
+) -> ApiResult<serde_json::Value> {
+    exclusive_job(&state, move |conn, layout| {
+        apply::recover(conn)?;
+        if trash::contents(conn)? != confirmed {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "the trash changed in the meantime; nothing was deleted",
+            ));
+        }
+        let r = trash::empty(conn, layout)?;
+        Ok(json!({
+            "deleted": r.deleted,
+            "bytes": r.bytes,
+            "failed": failed_ops(r.failed),
+        }))
+    })
+    .await
+    .map(Json)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UndoApplyParams {
+    /// Undo only if this is still the apply that would be undone.
+    id: Option<i64>,
+}
+
+pub async fn undo_apply(
+    State(state): Shared,
+    Query(p): Query<UndoApplyParams>,
+) -> ApiResult<Option<ApplyResult>> {
+    exclusive_job(&state, move |conn, _| {
+        apply::recover(conn)?;
+        if p.id.is_some() && p.id != apply::last_undoable(conn)?.map(|u| u.id) {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "files were moved again since; nothing was undone",
+            ));
+        }
         let report = apply::undo_last(conn)?;
         grouping::rebuild(conn, &GroupOptions::default())?;
         Ok(report.map(Into::into))

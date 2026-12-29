@@ -17,7 +17,9 @@ Design and roadmap: [ARCHITECTURE.md](ARCHITECTURE.md).
   - Sharpness and look-alike analysis, with "similar" groups and suggested best shots.
   - Stacks, a synchronized compare view and eliminate mode.
   - Full-resolution zoom, touch gestures, an installable app (PWA) and a virtualized grid.
-- Phase 4: started. Uploads from the browser (phone or PC) into the inbox.
+- Phase 4: started.
+  - Uploads from the browser (phone or PC) into the inbox.
+  - Selecting several photos at once, removing accidental imports, emptying the trash.
 
 ## Development
 
@@ -69,6 +71,15 @@ forwards `/api` to port 7777. Type-check with `npm run check`, unit-test with `n
 Bursts and similar photos appear as stacks in the grid. Open one (Enter, or tap it twice)
 to compare its photos side by side with synchronized zoom, or press `E` to eliminate
 until one is left.
+
+To decide many photos at once, press **Select** and tap them, or use Shift+click,
+Ctrl/⌘+click or Ctrl/⌘+A. Keep, Reject and the rating keys then act on all of them, as one
+undo step.
+
+**Imported something by mistake?** Select it and press **Remove from inbox** (or `Del`). It
+goes to `trash/` right away, without applying your other decisions, and can be undone. To
+free the space, choose **Trash** in the location menu and press **Empty trash**. That is the
+only thing in kerpic that deletes photos, and it can't be undone.
 
 ### Using it on your phone or iPad
 

@@ -58,7 +58,7 @@ Crate dependency direction: `kerpic-core` ← `kerpic-media` (independent) ← `
 
 Key invariants (see ARCHITECTURE.md §5–7 before touching these areas):
 
-- **Nothing on disk changes except through Apply.** Decisions live only in SQLite and are attached to *assets*, not paths. Files that disappear are marked `missing`, never deleted from the index, so decisions survive and reattach by content hash.
+- **Nothing on disk changes except through Apply** (which "Remove from inbox" is too). The one exception is `trash::empty`, the only code that deletes photos: only files kerpic recorded in `trash/`, after a confirmation that is checked against the current contents. Decisions live only in SQLite and are attached to *assets*, not paths. Files that disappear are marked `missing`, never deleted from the index, so decisions survive and reattach by content hash.
 - **Apply is a write-ahead journal** (`applies` + `ops` tables): plan (pure) → journal all ops as `planned` → execute (rename, or copy→fsync→verify hash→rename→delete across filesystems) → mark done. `apply::recover` runs before every apply and scan. Never overwrite: clashes get `-1`, `-2`… applied identically to all files of an asset. Undo of an apply is itself a new journaled apply. `crates/core/tests/apply.rs` has a proptest that crashes at random points and checks every file exists exactly once — keep it passing.
 - **Decisions are batched** in `decision_log` for undo/redo; a new action discards the redo history; no-op changes aren't logged.
 - **Groups are derived data**: `grouping::rebuild` recomputes duplicate/burst/similar groups from scratch after every scan; group ids are not stable. Rank 0 = suggested best (sharpest for burst/similar; library copy then shortest path for duplicates).
@@ -68,7 +68,7 @@ Web UI (`web/`, Svelte 5 runes + Vite + TS, no UI framework):
 
 - All state in one store, `src/lib/state.svelte.ts`; `src/lib/api.ts` is the API client.
 - One keymap table, `src/lib/keys.ts`, drives both the key handler and the `?` help overlay — add shortcuts there.
-- Logic that can be pure lives in `src/lib/*.ts` with vitest tests: `stacks.ts` (client-side stacking over loaded pages), `zoom.ts` (one view in normalized image coords shared by synchronized compare panes and the loupe), `gestures.ts` (swipe/pinch classifier + `use:gestures` action), `virtual.ts` (virtualized grid geometry), `upload.ts` (upload queue; its extension list must match `kerpic_media::Format::from_path`).
+- Logic that can be pure lives in `src/lib/*.ts` with vitest tests: `stacks.ts` (client-side stacking over loaded pages), `zoom.ts` (one view in normalized image coords shared by synchronized compare panes and the loupe), `selection.ts` (multi-select over tiles), `gestures.ts` (swipe/pinch classifier + `use:gestures` action), `virtual.ts` (virtualized grid geometry), `upload.ts` (upload queue; its extension list must match `kerpic_media::Format::from_path`).
 - Decisions are optimistic and roll back if the server refuses; a photo that stops matching the filter stays in place until reload.
 - `public/sw.js` is a hand-written service worker; update its strategies when adding asset/API paths.
 

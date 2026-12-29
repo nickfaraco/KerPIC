@@ -13,6 +13,7 @@ pub mod model;
 pub mod query;
 pub mod scan;
 pub mod store;
+pub mod trash;
 
 pub use error::{Error, Result};
 /// Re-exported so every crate uses the same SQLite bindings.

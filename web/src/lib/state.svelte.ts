@@ -1,5 +1,6 @@
 // Application state (Svelte 5 runes). One store, shared by all components.
 
+import { SvelteSet } from 'svelte/reactivity';
 import {
   api,
   previewUrl,
@@ -12,7 +13,10 @@ import {
   type LocationFilter,
   type StateFilter,
   type Summary,
+  type TrashContents,
 } from './api';
+import { bytes, plural } from './format';
+import { rangeIds, survivor, tileIds } from './selection';
 import { buildTiles, tileOf } from './stacks';
 import { emptyProgress, isSupported, runQueue, type Progress } from './upload';
 import { FIT, toggleActualSize, zoomAt, type Size, type ZoomView } from './zoom';
@@ -44,7 +48,16 @@ export interface UploadRun {
   unsupported: number;
 }
 
+export interface Message {
+  text: string;
+  error: boolean;
+  /** Offered as a button; Undo (Ctrl/⌘+Z) runs it too while the message shows. */
+  undo?: () => Promise<void>;
+}
+
 const PAGE_SIZE = 200;
+/** The largest page the server gives. */
+const MAX_PAGE = 1000;
 
 class Store {
   view = $state<View>('grid');
@@ -67,7 +80,23 @@ class Store {
   helpOpen = $state(false);
   /** A long-running action in progress ("Scanning…"). */
   busy = $state<string | null>(null);
-  message = $state<{ text: string; error: boolean } | null>(null);
+  message = $state<Message | null>(null);
+
+  /** Ids of the photos selected in the grid; empty = actions apply to the current photo. */
+  selection = new SvelteSet<number>();
+  /** Select mode: a plain click or tap selects even while nothing is selected yet. */
+  selectMode = $state(false);
+  selecting = $derived(this.selectMode || this.selection.size > 0);
+  /** Selected photos that are in the inbox (the ones that can be removed from it). */
+  selectedInInbox = $derived(
+    this.selection.size === 0
+      ? []
+      : this.assets.filter((a) => a.location === 'inbox' && this.selection.has(a.id)).map((a) => a.id),
+  );
+  /** Assets at both ends of the last range; `end` is null when the last click was a toggle. */
+  #anchor: number | null = null;
+  #rangeEnd: number | null = null;
+
   /** The current or last upload (null once dismissed). */
   upload = $state<UploadRun | null>(null);
   #uploadAbort: AbortController | null = null;
@@ -78,18 +107,31 @@ class Store {
   tileIndex = $derived(tileOf(this.tiles, this.index));
 
   #loadToken = 0;
+  #loadingMore: Promise<boolean> | null = null;
   #messageTimer: ReturnType<typeof setTimeout> | undefined;
 
-  /** Reload the list from the start (filters changed, or after apply/scan). */
-  async reload() {
+  /**
+   * Reload the list from the start (filters changed, or after apply/scan). To stay in
+   * place, `at` asks for at least `count` photos and selects the photo `id`.
+   */
+  async reload(at: { count: number; id: number | null } = { count: 0, id: null }) {
     const token = ++this.#loadToken;
+    this.clearSelection();
     this.loading = true;
     try {
-      const page = await api.assets(this.stateFilter, this.locationFilter, null, PAGE_SIZE);
-      if (token !== this.#loadToken) return;
-      this.assets = page.items;
-      this.next = page.next;
-      this.index = Math.min(this.index, Math.max(0, this.assets.length - 1));
+      const items: Asset[] = [];
+      let next: string | null = null;
+      do {
+        const limit = Math.min(MAX_PAGE, Math.max(PAGE_SIZE, at.count - items.length));
+        const page = await api.assets(this.stateFilter, this.locationFilter, next, limit);
+        if (token !== this.#loadToken) return;
+        items.push(...page.items);
+        next = page.next;
+      } while (next && items.length < at.count);
+      this.assets = items;
+      this.next = next;
+      const i = at.id === null ? -1 : items.findIndex((a) => a.id === at.id);
+      this.index = i >= 0 ? i : Math.min(this.index, Math.max(0, items.length - 1));
     } catch (e) {
       this.notify(e, true);
     } finally {
@@ -100,18 +142,35 @@ class Store {
 
   async loadMore() {
     if (!this.next || this.loading) return;
+    await (this.#loadingMore = this.fetchMore(this.next, PAGE_SIZE));
+  }
+
+  /** Append the page after `next`. False if it failed or the list was reloaded meanwhile. */
+  private async fetchMore(next: string, limit: number): Promise<boolean> {
     const token = this.#loadToken;
     this.loading = true;
     try {
-      const page = await api.assets(this.stateFilter, this.locationFilter, this.next, PAGE_SIZE);
-      if (token !== this.#loadToken) return;
+      const page = await api.assets(this.stateFilter, this.locationFilter, next, limit);
+      if (token !== this.#loadToken) return false;
       this.assets.push(...page.items);
       this.next = page.next;
+      return true;
     } catch (e) {
       this.notify(e, true);
+      return false;
     } finally {
-      this.loading = false;
+      if (token === this.#loadToken) this.loading = false;
     }
+  }
+
+  /** Load the rest of the list. False if that didn't work out. */
+  private async loadAll(): Promise<boolean> {
+    const token = this.#loadToken;
+    await this.#loadingMore;
+    while (token === this.#loadToken && this.next) {
+      if (!(await (this.#loadingMore = this.fetchMore(this.next, MAX_PAGE)))) return false;
+    }
+    return token === this.#loadToken;
   }
 
   async refreshSummary() {
@@ -165,6 +224,132 @@ class Store {
 
   toggleStacks() {
     this.stacked = !this.stacked;
+  }
+
+  // ---- selecting several photos in the grid ----
+
+  toggleSelectMode() {
+    if (this.selecting) this.clearSelection();
+    else this.selectMode = true;
+  }
+
+  clearSelection() {
+    this.selection.clear();
+    this.selectMode = false;
+    this.#anchor = this.#rangeEnd = null;
+  }
+
+  /** Select or deselect a tile (a partly selected stack becomes fully selected). */
+  toggleTile(t = this.tileIndex) {
+    const tile = this.tiles[t];
+    if (!tile) return;
+    const ids = tileIds(tile, this.assets);
+    const on = !ids.every((id) => this.selection.has(id));
+    for (const id of ids) {
+      if (on) this.selection.add(id);
+      else this.selection.delete(id);
+    }
+    this.#anchor = this.assets[tile.index]!.id;
+    this.#rangeEnd = null;
+    this.select(tile.index);
+  }
+
+  /** Select from the last toggled (else the current) tile to tile `t`, replacing the last range. */
+  selectTo(t: number) {
+    const tile = this.tiles[Math.max(0, Math.min(this.tiles.length - 1, t))];
+    if (!tile) return;
+    const tileOfId = (id: number | null) => {
+      const i = id === null ? -1 : this.assets.findIndex((a) => a.id === id);
+      return i < 0 ? null : tileOf(this.tiles, i);
+    };
+    const from = tileOfId(this.#anchor) ?? this.tileIndex;
+    const previous = tileOfId(this.#rangeEnd);
+    if (previous !== null) for (const id of rangeIds(this.tiles, this.assets, from, previous)) this.selection.delete(id);
+    for (const id of rangeIds(this.tiles, this.assets, from, this.tiles.indexOf(tile))) this.selection.add(id);
+    this.#anchor = this.assets[this.tiles[from]!.index]!.id;
+    this.#rangeEnd = this.assets[tile.index]!.id;
+    this.select(tile.index);
+  }
+
+  /** Select every photo that matches the filter, loading the rest of the list first. */
+  async selectAll() {
+    if (this.next && !this.busy) this.busy = 'Loading all photos…';
+    const loaded = await this.loadAll();
+    if (this.busy === 'Loading all photos…') this.busy = null;
+    if (!loaded) return;
+    // Photos decided a moment ago still show, but no longer match.
+    const matching = this.assets.filter((a) => this.stateFilter === 'all' || a.state === this.stateFilter);
+    for (const a of matching) this.selection.add(a.id);
+  }
+
+  /** The selected photos when an action should apply to all of them, else null. */
+  private get bulk(): number[] | null {
+    return this.view === 'grid' && this.selection.size > 0 ? [...this.selection] : null;
+  }
+
+  /**
+   * Photos imported by mistake: move the selection (or the current photo) from the inbox
+   * to the trash right away. Decisions stay as they are and nothing else is applied.
+   */
+  async removeFromInbox() {
+    if (this.busy) return;
+    const bulk = this.bulk !== null;
+    const ids = bulk ? this.selectedInInbox : this.current?.location === 'inbox' ? [this.current.id] : [];
+    if (ids.length === 0) {
+      if (bulk || this.current) this.notify('Only photos in the inbox can be removed. Reject the others instead.');
+      return;
+    }
+    const at = { count: this.assets.length, id: survivor(this.assets, this.index, new Set(ids)) };
+    this.busy = 'Moving to the trash…';
+    try {
+      const r = await api.removeFromInbox(ids);
+      if (r.failed.length > 0)
+        this.notify(`${plural(r.failed.length, 'file')} could not be moved: ${r.failed[0]!.error}`, true);
+      else
+        this.notify(`${plural(ids.length, 'photo')} moved to the trash`, false, () =>
+          this.undoRemoval(r.apply_id, ids[0]!),
+        );
+    } catch (e) {
+      this.notify(e, true); // e.g. a scan is running: keep the selection to try again
+      return;
+    } finally {
+      this.busy = null;
+    }
+    await this.reload(at);
+    if (!this.current && this.view === 'loupe') this.view = 'grid';
+  }
+
+  private async undoRemoval(applyId: number, show: number) {
+    if (this.busy) return;
+    this.busy = 'Putting photos back…';
+    try {
+      const r = await api.undoApply(applyId);
+      if (r?.failed.length) this.notify(`${plural(r.failed.length, 'file')} could not go back: ${r.failed[0]!.error}`, true);
+      else this.notify('Back in the inbox');
+    } catch (e) {
+      this.notify(e, true);
+    } finally {
+      this.busy = null;
+    }
+    await this.reload({ count: this.assets.length, id: show });
+  }
+
+  /** Delete the trash for good, if it still holds what the user confirmed. */
+  async emptyTrash(confirmed: TrashContents) {
+    if (this.busy) return;
+    this.busy = 'Deleting…';
+    try {
+      const r = await api.emptyTrash(confirmed);
+      const deleted = `${plural(r.deleted, 'file')} deleted, ${bytes(r.bytes)} freed`;
+      if (r.failed.length > 0)
+        this.notify(`${deleted}; ${plural(r.failed.length, 'file')} left: ${r.failed[0]!.error}`, true);
+      else this.notify(deleted);
+    } catch (e) {
+      this.notify(e, true);
+    } finally {
+      this.busy = null;
+    }
+    await this.reload();
   }
 
   async openCompare(groupId: number, focusAsset?: number) {
@@ -282,10 +467,18 @@ class Store {
     void this.refreshSummary();
   }
 
-  /** Every loaded copy of an asset: the grid list and the compare group. */
-  private eachCopy(id: number, f: (a: Asset) => void) {
-    for (const a of this.assets) if (a.id === id) f(a);
-    for (const m of this.compare?.group.members ?? []) if (m.id === id) f(m);
+  /** Every loaded copy of the given assets: the grid list and the compare group. */
+  private copies(ids: Iterable<number>): Map<number, Asset[]> {
+    const map = new Map<number, Asset[]>();
+    for (const id of ids) map.set(id, []);
+    for (const a of this.assets) map.get(a.id)?.push(a);
+    for (const m of this.compare?.group.members ?? []) map.get(m.id)?.push(m);
+    return map;
+  }
+
+  /** After a new decision, Undo is about that and no longer about the last removal. */
+  private dropUndoOffer() {
+    if (this.message?.undo) this.message = null;
   }
 
   /**
@@ -294,20 +487,22 @@ class Store {
    * nothing jumps under the cursor.
    */
   async decide(changes: Change[], advance = false) {
-    const before = new Map<number, Pick<Asset, 'state' | 'picked' | 'rating'>>();
+    this.dropUndoOffer();
+    const copies = this.copies(changes.map((c) => c.asset));
+    const before = new Map<Asset, Pick<Asset, 'state' | 'picked' | 'rating'>>();
     for (const c of changes) {
-      this.eachCopy(c.asset, (a) => {
-        before.set(a.id, { state: a.state, picked: a.picked, rating: a.rating });
+      for (const a of copies.get(c.asset) ?? []) {
+        before.set(a, { state: a.state, picked: a.picked, rating: a.rating });
         if (c.state) a.state = c.state;
         if (c.picked !== undefined) a.picked = c.picked;
         if (c.rating !== undefined) a.rating = c.rating === 0 ? null : c.rating;
-      });
+      }
     }
     if (advance) this.move(1);
     try {
       this.applyBatch(await api.decide(changes));
     } catch (e) {
-      for (const [id, old] of before) this.eachCopy(id, (a) => Object.assign(a, old));
+      for (const [a, old] of before) Object.assign(a, old);
       this.notify(e, true);
     }
     void this.refreshSummary();
@@ -315,12 +510,25 @@ class Store {
 
   setState(state: DecisionState, advance = true) {
     if (this.view === 'compare') return this.compareSet(state);
+    const bulk = this.bulk;
+    if (bulk) {
+      this.clearSelection();
+      this.notify(`${plural(bulk.length, 'photo')} marked ${state}`);
+      void this.decide(bulk.map((asset) => ({ asset, state })));
+      return;
+    }
     const a = this.current;
     if (!a) return;
     void this.decide([{ asset: a.id, state }], advance);
   }
 
   rate(rating: number) {
+    const bulk = this.bulk;
+    if (bulk) {
+      const all = this.assets.every((a) => !this.selection.has(a.id) || a.rating === rating);
+      void this.decide(bulk.map((asset) => ({ asset, rating: all ? 0 : rating })));
+      return;
+    }
     const a = this.view === 'compare' ? this.compareCurrent : this.current;
     if (!a) return;
     void this.decide([{ asset: a.id, rating: a.rating === rating ? 0 : rating }]);
@@ -329,6 +537,10 @@ class Store {
   /** Keep the current photo and reject the rest of its group. */
   async pick() {
     if (this.view === 'compare') return this.comparePick();
+    if (this.bulk) {
+      this.notify('Pick works on one photo. Clear the selection first (Esc).');
+      return;
+    }
     const a = this.current;
     const group = a?.groups.find((g) => g.kind === 'burst') ?? a?.groups[0];
     if (!a || !group) {
@@ -346,6 +558,11 @@ class Store {
   }
 
   async undo() {
+    const offered = this.message?.undo;
+    if (offered) {
+      this.message = null;
+      return offered();
+    }
     await this.replay(api.undo, 'Nothing to undo', 'Undone');
   }
 
@@ -377,12 +594,13 @@ class Store {
   }
 
   private applyBatch(batch: BatchResponse) {
+    const copies = this.copies(batch.decisions.map((d) => d.asset));
     for (const d of batch.decisions) {
-      this.eachCopy(d.asset, (a) => {
+      for (const a of copies.get(d.asset) ?? []) {
         a.state = d.state;
         a.picked = d.picked;
         a.rating = d.rating;
-      });
+      }
     }
   }
 
@@ -479,11 +697,11 @@ class Store {
     }
   }
 
-  notify(what: unknown, error = false) {
+  notify(what: unknown, error = false, undo?: () => Promise<void>) {
     const text = what instanceof Error ? what.message : String(what);
-    this.message = { text, error };
+    this.message = { text, error, undo };
     clearTimeout(this.#messageTimer);
-    this.#messageTimer = setTimeout(() => (this.message = null), error ? 6000 : 2500);
+    this.#messageTimer = setTimeout(() => (this.message = null), undo ? 10_000 : error ? 6000 : 2500);
   }
 }
 
